@@ -1,9 +1,7 @@
-"""Phone OTP challenges.
+"""Dev phone OTP challenges (local development and automated tests only).
 
-Codes are stored only as HMAC hashes. Providers deliver the code:
-  dev  - logs it (and the API returns it in non-prod). Never allowed in prod.
-  sms  - TODO(M1/P0): real SMS gateway (MSG91 or similar; needs DLT registration in India),
-         or switch to Firebase Phone Auth (client verifies, server checks Firebase ID token).
+Production uses Firebase Phone Auth (app/auth/firebase.py). Here, codes are stored only as
+HMAC hashes and "delivered" by logging them; the API also returns the code outside prod.
 """
 import hashlib
 import hmac
@@ -51,11 +49,7 @@ def _hash_code(phone: str, code: str) -> str:
 
 
 async def _deliver(phone: str, code: str) -> None:
-    provider = get_settings().otp_provider
-    if provider == "dev":
-        logger.info("[DEV OTP] %s -> %s", phone, code)
-        return
-    raise OtpError(503, f"OTP provider '{provider}' is not configured yet")
+    logger.info("[DEV OTP] %s -> %s", phone, code)
 
 
 async def request_otp(phone: str) -> Optional[str]:

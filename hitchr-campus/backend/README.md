@@ -59,16 +59,22 @@ Also run the HTTP smoke test against a running server after backend changes:
 ## Auth (v1)
 
 ```
-POST /api/v1/auth/otp/request {phone}         -> {ok, phone, dev_code?}   dev_code only outside prod
-POST /api/v1/auth/otp/verify  {phone, code}   -> {token, user, is_new}
+POST /api/v1/auth/firebase    {id_token}      -> {token, user, is_new}    Firebase Phone Auth (production)
+POST /api/v1/auth/otp/request {phone}         -> {ok, phone, dev_code?}   only when OTP_PROVIDER=dev
+POST /api/v1/auth/otp/verify  {phone, code}   -> {token, user, is_new}    only when OTP_PROVIDER=dev
 GET  /api/v1/me            (Bearer token)
 PATCH /api/v1/me           {name?, college?, workplace?, avatar?}
 GET  /api/v1/me/state      everything needed to resync after resume/reconnect
 WS   /api/v1/ws?token=...
 ```
 
-Indian mobiles only for now (`+91`). OTP: 6 digits, 5 min validity, 5 attempts, 3 requests / 10 min.
-A real SMS provider is **not** wired up yet: `OTP_PROVIDER=dev` logs the code.
+Indian mobiles only for now (`+91`). Both methods map the same number to the same user.
+
+- **Firebase (production):** the app sends the SMS through Firebase Phone Auth and posts the resulting
+  ID token. The server verifies it against Google's public certificates (RS256, audience = project id,
+  issuer, expiry, `phone_number` claim). Only `FIREBASE_PROJECT_ID` is needed, no service account.
+- **Dev OTP (local/tests):** 6 digits, 5 min validity, 5 attempts, 3 requests / 10 min; the code is logged.
+  For phone testing without SMS cost, use Firebase *test phone numbers* (Firebase console > Authentication).
 
 ## Legacy API (frozen)
 

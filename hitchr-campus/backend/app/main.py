@@ -17,6 +17,7 @@ from contextlib import asynccontextmanager
 from fastapi import APIRouter, FastAPI, HTTPException
 from starlette.middleware.cors import CORSMiddleware
 
+from app.auth.firebase import set_firebase_verifier
 from app.auth.otp import ensure_otp_indexes
 from app.auth.router import router as auth_router
 from app.clock import SystemClock, set_clock
@@ -65,6 +66,7 @@ def create_app(settings: Settings | None = None, clock=None) -> FastAPI:
     settings.validate()
     set_settings(settings)
     set_clock(clock or SystemClock())
+    set_firebase_verifier(None)  # rebuilt lazily from these settings
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):

@@ -35,7 +35,8 @@ class Settings:
     db_name: str = "hitchr_campus"
     jwt_secret: str = _DEV_JWT_SECRET
     jwt_ttl_days: int = 30
-    otp_provider: str = "dev"
+    otp_provider: str = "dev"  # dev | firebase
+    firebase_project_id: str = ""
     otp_ttl_seconds: int = 300
     otp_max_attempts: int = 5
     otp_max_requests_per_window: int = 3
@@ -57,6 +58,10 @@ class Settings:
     def validate(self) -> None:
         if self.env not in ("dev", "test", "prod"):
             raise ValueError(f"ENV must be dev|test|prod, got {self.env!r}")
+        if self.otp_provider not in ("dev", "firebase"):
+            raise ValueError(f"OTP_PROVIDER must be dev|firebase, got {self.otp_provider!r}")
+        if self.otp_provider == "firebase" and not self.firebase_project_id:
+            raise ValueError("FIREBASE_PROJECT_ID is required when OTP_PROVIDER=firebase")
         if self.is_prod:
             if self.jwt_secret == _DEV_JWT_SECRET or len(self.jwt_secret) < 32:
                 raise ValueError("JWT_SECRET must be set (>=32 chars) in prod")
@@ -93,6 +98,7 @@ def load_settings() -> Settings:
         jwt_secret=os.environ.get("JWT_SECRET", _DEV_JWT_SECRET),
         jwt_ttl_days=int(os.environ.get("JWT_TTL_DAYS", "30")),
         otp_provider=os.environ.get("OTP_PROVIDER", "dev").strip().lower(),
+        firebase_project_id=os.environ.get("FIREBASE_PROJECT_ID", "").strip(),
         enable_dev_endpoints=_bool("ENABLE_DEV_ENDPOINTS", non_prod),
         enable_legacy_api=_bool("ENABLE_LEGACY_API", non_prod),
         cors_origins=[o.strip() for o in origins.split(",") if o.strip()],

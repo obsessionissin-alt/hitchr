@@ -110,6 +110,16 @@ def test_dev_and_legacy_endpoints_can_be_disabled():
     _run_sync(settings, check)
 
 
+def test_dev_otp_endpoints_absent_when_firebase_configured():
+    settings = make_settings(otp_provider="firebase", firebase_project_id="hitchr-x")
+
+    def check(c):
+        assert c.post("/api/v1/auth/otp/request", json={"phone": "9876543210"}).status_code == 404
+        assert c.post("/api/v1/auth/otp/verify", json={"phone": "9876543210", "code": "123456"}).status_code == 404
+
+    _run_sync(settings, check)
+
+
 def test_websocket_requires_token():
     settings = make_settings()
 

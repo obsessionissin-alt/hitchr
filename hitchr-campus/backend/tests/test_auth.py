@@ -117,9 +117,14 @@ def test_prod_settings_refuse_unsafe_config():
     with pytest.raises(ValueError):
         Settings(env="prod", otp_provider="dev", enable_dev_endpoints=False, jwt_secret="x" * 40).validate()
     with pytest.raises(ValueError):
-        Settings(env="prod", otp_provider="sms", enable_dev_endpoints=False).validate()  # default dev secret
+        Settings(env="prod", otp_provider="firebase", firebase_project_id="hitchr-x",
+                 enable_dev_endpoints=False).validate()  # default dev secret
     with pytest.raises(ValueError):
-        Settings(env="prod", otp_provider="sms", enable_dev_endpoints=True, jwt_secret="x" * 40).validate()
-    ok = Settings(env="prod", otp_provider="sms", enable_dev_endpoints=False, jwt_secret="x" * 40)
+        Settings(env="prod", otp_provider="firebase", firebase_project_id="hitchr-x",
+                 enable_dev_endpoints=True, jwt_secret="x" * 40).validate()
+    with pytest.raises(ValueError):
+        Settings(env="prod", otp_provider="firebase", enable_dev_endpoints=False, jwt_secret="x" * 40).validate()
+    ok = Settings(env="prod", otp_provider="firebase", firebase_project_id="hitchr-x",
+                  enable_dev_endpoints=False, jwt_secret="x" * 40)
     ok.validate()
     assert ok.expose_dev_otp is False

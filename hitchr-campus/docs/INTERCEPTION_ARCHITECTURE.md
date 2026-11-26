@@ -1,6 +1,9 @@
-# Hitchr: Live Corridor Interception Architecture (v1 proposal)
+# Hitchr: Live Corridor Interception Architecture (v1)
 
-**Status:** PROPOSAL, awaiting founder approval of section 0 decisions before build
+**Status:** APPROVED 2026-11-26 (all of section 0). M0 done.
+**Launch region:** Delhi, Gurugram, Faridabad (not Noida for now).
+**Auth:** Firebase Phone Auth (app) → server verifies the Firebase ID token → our JWT. Dev OTP for local/tests only.
+**Priority (founder):** prove the intelligent interception model works before pilot acquisition and legal strategy.
 **Date:** 2026-11-26
 **Supersedes (for the core experience):** `sundayMVP.md`, the RoutePost/JoinRequest flow in `curr_context.md` section 9–10, booking-centric parts of `HITCHR_COMPLETE_PLATFORM_SPEC.md`
 **Keeps:** `curr_context.md` north star and non-negotiables (pay after ride, pilot can reduce/waive, dual role, community vibe)
@@ -358,7 +361,19 @@ Every event carries a `version`. Clients drop stale versions and call `GET /me/s
 
 ---
 
-## 13. Build sequence (proposed; approve or reorder)
+## 13. Build sequence
+
+**Revised 2026-11-26** (supersedes the original table below): the interception engine comes first, because proving it is the stated priority. It needs only route polylines, which can come from the simulator before real road data is wired in, so it doesn't wait on map infrastructure.
+
+| Milestone | Scope | Exit criteria |
+|---|---|---|
+| **M0 Foundations** ✅ | As below, plus Firebase Phone Auth verification (`/api/v1/auth/firebase`) | 60 tests green; legacy smoke test passes |
+| **M1 Interception engine** (backend) | Routing-provider interface; route geometry (projection, along-route ETA, passed detection); v1 pilot sessions; rider waits; rolling matcher with offer slots; intercept + ride state machines with every failure path from 7.5; simulator on virtual time | Sims S1–S12 green on synthetic road geometry |
+| **M2 Real roads** | OSRM (car + foot) on a Delhi + Gurugram + Faridabad extract; `road_segments`; pickup points (curated + OSM bus stops); Mappls place search; re-run the simulator on real routes | Sims green on real Delhi/Gurugram/Faridabad routes; rider sees the top 3 pickup points for a real destination |
+| **M3 App** | Flutter on `/api/v1`: Firebase login, Go Live (foreground service, TTS, speed-gated accept), Ready for pickup, opportunities, meet PIN and ride screens, Mappls map | Two physical Android phones complete S1 on a real road |
+| **M4 Field** | Staging HTTPS deploy; F1 then F2 | Your acceptance test passes; metrics recorded |
+
+Original sequence (kept for reference):
 
 | Milestone | Scope | Exit criteria |
 |---|---|---|
@@ -377,7 +392,7 @@ P1 starts after M5: ID/DL/RC verification, push via FCM HTTP v1 (the legacy API 
 
 1. **Mappls Flutter SDK:** maturity on current Flutter/Android, auth/key model, free-tier quotas, whether its terms allow drawing OSRM/OSM-derived routes over its tiles and caching autosuggest results. If blocked, fall back to MapLibre + OSM tiles (the map abstraction already exists in `lib/map/`).
 2. **OSRM resource needs:** a city or state extract fits in a few GB of RAM; all-India needs much more. Plan for region extracts.
-3. **Launch geography:** which campus and city? Needed for the OSM extract, curated pickup points and the field tests.
-4. **OTP provider:** Firebase Phone Auth (already have Firebase in the app) versus an Indian SMS provider (MSG91 etc.). Cost and DLT registration for SMS in India.
+3. **Launch geography:** decided: Delhi, Gurugram, Faridabad. Still needed: the specific first corridor(s) for field tests (for example a campus ↔ metro stretch).
+4. **OTP provider:** decided: Firebase Phone Auth. To check: Firebase phone-auth SMS pricing for India on the current plan; register the app's SHA-1/SHA-256 in Firebase for Android verification; use Firebase test phone numbers during development.
 5. **Pilot density cold start:** matching quality is meaningless with 1 pilot. The field tests use recruited pilots; real launch needs a pilot recruitment plan for 1–2 corridors (for example a campus ↔ metro corridor at peak hours) rather than city-wide.
 6. **Legal:** ride-sharing with contribution by private vehicles (aggregator rules under the MV Act 2019 and state aggregator guidelines), and voice interaction while driving. Needs advice before public launch, not before field tests.
