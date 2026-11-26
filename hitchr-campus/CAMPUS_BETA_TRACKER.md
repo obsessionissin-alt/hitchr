@@ -218,3 +218,10 @@ cd hitchr-campus/backend
 - Verified: `pytest` 46 passed (real MongoDB 7.0); `scripts/smoke_test.sh` passed against uvicorn; sweeper expiry and the stop→409 behaviour confirmed on the running server
 - Not done in M0: real SMS provider (dev OTP only), Flutter login screen on `/api/v1`, staging HTTPS deploy
 - Next: M1 Geo (OSRM on a Delhi NCR extract, pickup point seed, Mappls search + map)
+
+### 2026-11-26: Dev toolchain (Windows machine)
+- Flutter **3.38.10** (Dart 3.10.9) is the pinned toolchain for this app. Flutter 3.50 requires Gradle ≥ 9.3.1 and AGP 9; that migration is deferred and needs its own deliberate step.
+- JDK 17 (Temurin), Android SDK platform 36 / build-tools 36, under `C:\Users\dell\dev\`.
+- `flutter analyze`: 0 errors. `flutter build apk --debug`: OK.
+- `pubspec.lock` re-resolved under 3.38.10 (only SDK-pinned packages moved: characters, matcher, meta, test_api).
+- Debug keystore SHA-1 (for Firebase/Mappls Android registration): `87:DA:11:36:B9:F0:5A:88:1A:59:E4:E4:8A:55:4B:DF:FC:55:EA:06`
