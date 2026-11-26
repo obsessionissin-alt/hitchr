@@ -39,3 +39,8 @@ hitchr-env-backup*.zip
 
 # Cursor context backup (chat history – do not push)
 hitchr-cursor-context.zip
+
+# Firebase / map client configs: keep out of this public repo
+google-services.json
+GoogleService-Info.plist
+**/.env
