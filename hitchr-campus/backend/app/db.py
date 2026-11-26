@@ -37,5 +37,9 @@ class _DatabaseProxy:
         # Collection access: db.users, db.live_sessions, ...
         return getattr(self.database, name)
 
+    def __getitem__(self, name: str):
+        # Collection access by name: db["pilot_sessions"]
+        return self.database[name]
+
 
 db = _DatabaseProxy()

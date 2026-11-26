@@ -66,19 +66,20 @@ async def test_me_state_reflects_live_session_and_intercepts(client):
 
     state = (await client.get("/api/v1/me/state", headers=h)).json()
     assert state["pilot_session"] is None and state["ride"] is None and state["intercepts"] == []
+    assert state["legacy"]["live_session"] is None
 
     await client.post("/api/live/start", json={"pilot_id": uid, "seats_available": 2})
     await client.post("/api/live/location-update", json={"pilot_id": uid, "lat": 28.63, "lng": 77.21})
     await client.post("/api/live/request", json={"rider_id": "rider-x", "pilot_id": uid})
 
-    state = (await client.get("/api/v1/me/state", headers=h)).json()
-    assert state["pilot_session"]["is_live"] is True
-    assert "prev_location" not in state["pilot_session"]
+    state = (await client.get("/api/v1/me/state", headers=h)).json()["legacy"]
+    assert state["live_session"]["is_live"] is True
+    assert "prev_location" not in state["live_session"]
     assert len(state["intercepts"]) == 1
 
     await client.post("/api/live/stop", json={"pilot_id": uid})
-    state = (await client.get("/api/v1/me/state", headers=h)).json()
-    assert state["pilot_session"] is None and state["intercepts"] == []
+    state = (await client.get("/api/v1/me/state", headers=h)).json()["legacy"]
+    assert state["live_session"] is None and state["intercepts"] == []
 
 
 async def test_me_state_requires_auth(client):

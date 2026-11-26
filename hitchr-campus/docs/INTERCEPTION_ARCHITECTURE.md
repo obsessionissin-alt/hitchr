@@ -1,7 +1,7 @@
 # Hitchr: Live Corridor Interception Architecture (v1)
 
-**Status:** APPROVED 2026-11-26 (all of section 0). M0 done.
-**Launch region:** Delhi, Gurugram, Faridabad (not Noida for now).
+**Status:** APPROVED 2026-11-26 (all of section 0). M0 done. M1 (interception engine) done 2026-11-27, see section 13A.
+**First field site:** UPES Dehradun (Pondha → Kandoli → Bidholi). **Launch region after that:** Delhi, Gurugram, Faridabad.
 **Auth:** Firebase Phone Auth (app) → server verifies the Firebase ID token → our JWT. Dev OTP for local/tests only.
 **Priority (founder):** prove the intelligent interception model works before pilot acquisition and legal strategy.
 **Date:** 2026-11-26
@@ -387,6 +387,29 @@ Original sequence (kept for reference):
 P1 starts after M5: ID/DL/RC verification, push via FCM HTTP v1 (the legacy API used today is shut down by Google, to verify), voice-accept legal review, detour opt-in, admin/moderation console, iOS.
 
 ---
+
+## 13A. M1 as built (2026-11-27)
+
+**First field site:** UPES Dehradun, the Pondha → UPES Kandoli → UPES Bidholi stretch. Students wait anywhere along it, so on this corridor the **pickup point is the rider's own position snapped to the road**, tagged with the direction they want to go. Curated points (gates, chowks) come in M2 when we have real road data. The corridor in `app/engine/corridors.py` is a **synthetic approximation** for simulation only.
+
+**Code:** `backend/app/engine/` (pure: geometry, routing interface, pair evaluation) and `backend/app/interception/` (pilots, riders, intercepts, rides, matcher, API). The simulator is `backend/tests/sim.py`; scenarios S1–S12 are in `tests/test_scenarios*.py`.
+
+**Decisions made while building (engineering calls, all within the approved design):**
+
+| Topic | As built | Why |
+|---|---|---|
+| Rider confirmation (D2) | No separate "accepted, awaiting rider" state. Rider trust preferences filter pilots *before* an offer, so every pilot acceptance confirms the ride; the rider has a free 30 s cancel. | One fewer round trip while the pilot is pulling over. |
+| Re-asking a pilot | Never re-asked if they declined, ignored until timeout, drove past, or already took this rider. Re-asked if their offer was withdrawn for reasons that weren't theirs (another pilot accepted then cancelled). | Without this, S2 fails: C's offer is superseded when B accepts, and C could never be asked again after B cancels. |
+| Offer lifetime | Open until the pilot should have reached the rider: max(90 s, ETA + 60 s), capped at 5 min, or earlier if the pilot passes. | A 90 s timeout on a prompt made 4 min ahead would drop pilots who simply stop when they arrive, which is how hitchhiking works. |
+| "Passed" | New offers need the pickup ≥ 80 m ahead (time to stop). An existing offer is "passed" only once the pilot is > 40 m beyond the pickup. | A pilot pulled over right at the rider, or rolled a few metres past, hasn't passed them. |
+| Arrival at pickup | Auto-detected only when the pilot is within 40 m **and** below 8 km/h. | Found by the simulator: a pilot driving past at speed was being marked "arrived", which also hid missed-pickup detection. |
+| Prompt rate | At most 1 open prompt per pilot and 1 system prompt per 90 s. A rider's explicit ping or a stopped pilot's own "offer pickup" skip the cooldown. | Driving safety (section 8). |
+| Network loss | Pilot hidden after 20 s without a fix; session ended after 120 s; rides before the meeting are cancelled as `pilot_offline` with **no** penalty, and the rider goes back to waiting. | Don't punish dead zones. Don't strand riders. |
+| Rerouting | 3 consecutive fixes > 60 m off route → reroute; offers whose pickup is no longer ahead are closed (`changed_route` or `passed`). | Real bypass geometry needs OSRM (M2). |
+| Penalties | Pilot cancel after the 30 s grace, missed pickup, rider late cancel and rider no-show each increment a counter on the user's `stats`. Reliability = (met + 4) / (accepts + 5). | Feeds ranking now and badges later. |
+| Contribution | Suggested = ₹5 × shared km, measured from the pilot's fixes during the ride. Paid / waived after the ride only (non-negotiable kept). | Matches `curr_context.md`. |
+
+**Not in M1** (by design): real road network and curated pickup points (M2), app screens (M3), detour opt-in, voice accept, ID / vehicle verification, push via FCM HTTP v1, SOS escalation beyond recording.
 
 ## 14. Risks and things to verify before M1
 

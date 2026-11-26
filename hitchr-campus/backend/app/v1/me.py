@@ -48,19 +48,38 @@ async def get_state(user: Dict[str, Any] = Depends(current_user)):
 
     The server is the source of truth: clients replace local state with this response.
     """
+    from app.interception import common as ic
+    from app.interception.rides import ride_view
+
     uid = user["id"]
 
-    pilot_session = await db.live_sessions.find_one(
-        {"pilot_id": uid, "is_live": True},
-        {"_id": 0, "prev_location": 0, "prev_ts": 0},
+    pilot_session = await db[ic.PILOT_SESSIONS].find_one(
+        {"user_id": uid, "state": "active"}, {"_id": 0, "route": 0}
+    )
+    rider_wait = await db[ic.RIDER_WAITS].find_one(
+        {"user_id": uid, "state": {"$in": ["ready", "matched"]}}, {"_id": 0}
+    )
+    intercepts = await db[ic.INTERCEPTS].find(
+        {"state": "offered", "$or": [{"rider_id": uid}, {"pilot_id": uid}]}, {"_id": 0, "features": 0}
+    ).sort("created_at", -1).to_list(10)
+
+    # Active ride, or an ended one still waiting for this rider's contribution.
+    ride = await db[ic.RIDES].find_one(
+        {"$or": [
+            {"state": {"$in": ["confirmed", "at_point", "met", "in_ride"]}, "pilot_id": uid},
+            {"state": {"$in": ["confirmed", "at_point", "met", "in_ride", "ended"]}, "rider_id": uid},
+        ]},
+        {"_id": 0},
+        sort=[("created_at", -1)],
     )
 
-    intercepts = await db.intercept_requests.find(
-        {"status": "pending", "$or": [{"rider_id": uid}, {"pilot_id": uid}]},
-        {"_id": 0},
+    legacy_live = await db.live_sessions.find_one(
+        {"pilot_id": uid, "is_live": True}, {"_id": 0, "prev_location": 0, "prev_ts": 0}
+    )
+    legacy_intercepts = await db.intercept_requests.find(
+        {"status": "pending", "$or": [{"rider_id": uid}, {"pilot_id": uid}]}, {"_id": 0}
     ).sort("created_at", -1).to_list(20)
-
-    ride = await db.ride_instances.find_one(
+    legacy_ride = await db.ride_instances.find_one(
         {"status": {"$in": ["waiting", "active"]}, "$or": [{"rider_id": uid}, {"pilot_id": uid}]},
         {"_id": 0},
         sort=[("created_at", -1)],
@@ -70,7 +89,9 @@ async def get_state(user: Dict[str, Any] = Depends(current_user)):
         "server_time": now(),
         "user": public_user(user),
         "pilot_session": pilot_session,
-        "rider_wait": None,  # M3: rider "Ready for pickup"
+        "rider_wait": rider_wait,
         "intercepts": intercepts,
-        "ride": ride,
+        "ride": await ride_view(ride, uid) if ride else None,
+        # Pre-v1 app flows (frozen); removed when the app migrates.
+        "legacy": {"live_session": legacy_live, "intercepts": legacy_intercepts, "ride": legacy_ride},
     }

@@ -24,6 +24,8 @@ from app.clock import SystemClock, set_clock
 from app.config import Settings, load_settings, set_settings
 from app.db import db
 from app.events import ensure_event_indexes
+from app.interception import api as interception_api
+from app.interception import matcher
 from app.legacy import campus as legacy_campus
 from app.legacy import dev as legacy_dev
 from app.legacy import live as legacy_live
@@ -42,6 +44,7 @@ async def _ensure_indexes() -> None:
         ("events", ensure_event_indexes),
         ("otp", ensure_otp_indexes),
         ("live", legacy_live.ensure_live_indexes),
+        ("interception", matcher.ensure_indexes),
     ):
         try:
             await fn()
@@ -51,13 +54,19 @@ async def _ensure_indexes() -> None:
 
 
 async def _sweeper_loop() -> None:
+    """Legacy live sweep every second; the interception matcher every MATCH_INTERVAL_S."""
+    loop = asyncio.get_running_loop()
+    next_match = 0.0
     while True:
         try:
             await legacy_live.sweep_once()
+            if loop.time() >= next_match:
+                next_match = loop.time() + matcher.MATCH_INTERVAL_S
+                await matcher.tick()
         except asyncio.CancelledError:
             raise
-        except Exception as e:
-            logger.warning("Sweeper iteration failed: %s", e)
+        except Exception:
+            logger.exception("Background tick failed")
         await asyncio.sleep(SWEEP_INTERVAL_SECONDS)
 
 
@@ -106,6 +115,7 @@ def create_app(settings: Settings | None = None, clock=None) -> FastAPI:
     v1 = APIRouter(prefix="/v1")
     v1.include_router(auth_router)
     v1.include_router(me_router)
+    v1.include_router(interception_api.router)
     api.include_router(v1)
 
     if settings.enable_legacy_api:

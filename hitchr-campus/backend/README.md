@@ -76,6 +76,43 @@ Indian mobiles only for now (`+91`). Both methods map the same number to the sam
 - **Dev OTP (local/tests):** 6 digits, 5 min validity, 5 attempts, 3 requests / 10 min; the code is logged.
   For phone testing without SMS cost, use Firebase *test phone numbers* (Firebase console > Authentication).
 
+## Interception API (v1, authenticated)
+
+How the engine behaves: `../docs/INTERCEPTION_ARCHITECTURE.md` sections 6, 7 and 13A.
+
+```
+Pilot
+POST /api/v1/pilot/sessions                 {location, destination, seats, vehicle_type, wait_window_s}  go Live
+POST /api/v1/pilot/sessions/{id}/fixes      {fixes:[{lat,lng,acc?,speed_kmh?}]}   every 3-5 s; 409 once not live
+POST /api/v1/pilot/sessions/{id}/end        go offline (409 while carrying a rider)
+GET  /api/v1/pilot/sessions/{id}/opportunities   riders waiting ahead (pickup points only)
+POST /api/v1/pilot/sessions/{id}/offer      {wait_id}   stopped pilot offers a lift (= offer + accept)
+
+Rider
+POST /api/v1/rider/plans                    {location, destination} -> pickup options + live supply
+POST /api/v1/rider/waits                    {location, destination, pickup?}   "Ready for pickup"
+POST /api/v1/rider/waits/{id}/fixes         {fix}
+GET  /api/v1/rider/waits/{id}/opportunities approaching pilots (ranked) + why others dropped off
+POST /api/v1/rider/waits/{id}/ping          {pilot_session_id}   ask a specific pilot
+POST /api/v1/rider/waits/{id}/cancel | /extend
+
+Intercepts and rides
+GET  /api/v1/intercepts/{id} · POST /api/v1/intercepts/{id}/accept (pilot must be stopped) | /decline
+GET  /api/v1/rides/{id}                     role-aware; PIN only to the rider; peer location before the ride
+POST /api/v1/rides/{id}/events              {type: arrived|met(pin)|start|end|cancel|no_show}
+POST /api/v1/rides/{id}/contribution        {amount, method}   after the ride only
+POST /api/v1/rides/{id}/rating              {stars, tags}
+
+Safety:  POST /api/v1/blocks · /api/v1/reports · /api/v1/safety/sos
+```
+
+WebSocket events (`/api/v1/ws?token=`): `intercept.offered` (with `announce` text for TTS),
+`intercept.closed`, `intercept.updated`, `opportunities.updated`, `ride.updated`,
+`ride.missed_pickup`, `pilot.live_ended`. Always resync with `GET /api/v1/me/state` after reconnecting.
+
+Routing: `app/engine/routing.py`. M1 uses a synthetic UPES corridor (`app/engine/corridors.py`);
+M2 swaps in OSRM on OpenStreetMap.
+
 ## Legacy API (frozen)
 
 The current Flutter app still uses the unauthenticated legacy endpoints

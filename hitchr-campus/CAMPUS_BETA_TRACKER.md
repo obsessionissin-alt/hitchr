@@ -225,3 +225,11 @@ cd hitchr-campus/backend
 - `flutter analyze`: 0 errors. `flutter build apk --debug`: OK.
 - `pubspec.lock` re-resolved under 3.38.10 (only SDK-pinned packages moved: characters, matcher, meta, test_api).
 - Debug keystore SHA-1 (for Firebase/Mappls Android registration): `87:DA:11:36:B9:F0:5A:88:1A:59:E4:E4:8A:55:4B:DF:FC:55:EA:06`
+
+### 2026-11-27: M1 interception engine (backend)
+- First field site: UPES Dehradun, Pondha → Kandoli → Bidholi (riders wait anywhere along the road).
+- Built: pilot Live sessions v1, rider "Ready for pickup", rolling matcher (2 offer slots per rider, 1 prompt per pilot, 90 s cooldown), intercepts, ride lifecycle (meet PIN, start/end, every cancel path), contribution, two-way ratings, blocks/reports/SOS record. API under `/api/v1` (see backend/README.md).
+- Simulator (`backend/tests/sim.py`) drives pilots on virtual time through the real API and matcher.
+- Verified: 101 tests pass, including S1–S12. S2 (3 pilots: one passes, one accepts then cancels, one completes, rider never restarts) passes. Background matcher confirmed on a running server.
+- Engine bugs found by the simulator and fixed: superseded pilots could never be re-asked; a pilot driving past was marked "arrived"; the rider's pilot list lagged a tick behind offers; stale "dropped" entries after a ride fell through.
+- Next: M2 real roads (OSRM on OSM for Dehradun first), then M3 app screens.
