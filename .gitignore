@@ -44,3 +44,7 @@ hitchr-cursor-context.zip
 google-services.json
 GoogleService-Info.plist
 **/.env
+
+# Mappls SDK credential files (encrypted, but still credentials): keep out of this public repo
+*.a.conf
+*.a.olf
