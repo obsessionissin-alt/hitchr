@@ -201,3 +201,20 @@ cd hitchr-campus/backend
 - Next: **Staging deploy (HTTPS)** → iOS TestFlight build
 - Blockers: None (all core flows working on Android)
 
+
+### 2026-11-26 — M0 Foundations (backend), see docs/INTERCEPTION_ARCHITECTURE.md
+- Direction change: core product is now live corridor interception (architecture doc approved). RoutePost flow is frozen as "Planned trips".
+- Done:
+  - `server.py` split into `app/` modules (config, clock, db, events, realtime, auth, v1, legacy); `uvicorn server:app` unchanged
+  - Phone OTP + JWT: `/api/v1/auth/otp/{request,verify}`, `/api/v1/me`, `/api/v1/me/state`, authenticated WS `/api/v1/ws?token=`
+  - Event log (`events` collection) for auth, live, intercept and ride transitions
+  - Injectable clock (tests and the future simulator run on virtual time)
+  - Dev endpoints (`/debug`, `/reset-database`, `/seed-campus`) and the legacy unauthenticated API are now config-gated (off in prod)
+  - **Privacy fix:** a late location update after Stop no longer revives the pilot (409 instead); radar shows only fixes < 20 s old; no `[0,0]` placeholder
+  - Intercept expiry is DB-driven (sweeper), so it survives restarts; pending intercepts expire with a reason when a pilot stops or goes silent for 120 s
+  - Legacy fix: user lookup no longer treats names as regex
+  - Trimmed requirements (dropped unused pandas/boto3/jq etc.); FastAPI 0.115, Motor 3.6
+  - Flutter: pilot app leaves Live mode when the server answers 409 (**not compiled; no Flutter SDK on the dev machine**)
+- Verified: `pytest` 46 passed (real MongoDB 7.0); `scripts/smoke_test.sh` passed against uvicorn; sweeper expiry and the stop→409 behaviour confirmed on the running server
+- Not done in M0: real SMS provider (dev OTP only), Flutter login screen on `/api/v1`, staging HTTPS deploy
+- Next: M1 Geo (OSRM on a Delhi NCR extract, pickup point seed, Mappls search + map)

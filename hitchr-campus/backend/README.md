@@ -1,68 +1,85 @@
 # Hitchr Campus Backend
 
-FastAPI + MongoDB backend for the Hitchr Campus Flutter app.
+FastAPI + MongoDB. Architecture and roadmap: [`../docs/INTERCEPTION_ARCHITECTURE.md`](../docs/INTERCEPTION_ARCHITECTURE.md).
 
-## Prerequisites
+## Layout
 
-- Python 3.11+
-- MongoDB (local or Docker)
-- `.env` file (copy from `.env.example`)
+```
+server.py            entry point (uvicorn server:app) - just calls app.main.create_app()
+app/
+  main.py            app factory, router mounting, startup (indexes, sweeper loop)
+  config.py          settings from env; prod refuses unsafe config
+  clock.py           injectable clock - ALL time goes through app.clock.now()
+  db.py              Mongo handle bound at startup (tests use throwaway DBs)
+  events.py          append-only event log (every state transition)
+  realtime.py        WebSocket hub (/api/v1/ws?token=) + best-effort push
+  users.py           user shaping helpers
+  auth/              phone OTP + JWT (/api/v1/auth/*), auth dependencies
+  v1/me.py           /api/v1/me, /api/v1/me/state (single resync endpoint)
+  legacy/            FROZEN: campus RoutePost flow, live v0 (/api/live/*), dev endpoints
+tests/               pytest suite (needs a MongoDB)
+archive/             superseded files kept for reference
+```
 
 ## Setup
 
-```bash
-python -m venv .venv
-source .venv/bin/activate   # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-```
-
-## Run (for phone testing)
-
-**Backend must bind to `0.0.0.0`** so your phone on the same Wi‑Fi can reach it.
+Python 3.12 recommended.
 
 ```bash
-# 1. Start MongoDB (if using Docker)
-docker start hitchr-mongo
-
-# 2. Start backend
-.venv/bin/uvicorn server:app --host 0.0.0.0 --port 8001 --reload
+python -m venv .venv            # or: uv venv --python 3.12 .venv
+source .venv/bin/activate       # Windows: .venv\Scripts\activate
+pip install -r requirements-dev.txt
+cp .env.example .env
 ```
 
-## Smoke Test (run after every backend change)
+## Run
 
 ```bash
-./scripts/smoke_test.sh
-# Or with custom URL:
-./scripts/smoke_test.sh http://YOUR_LAN_IP:8001/api
+uvicorn server:app --host 0.0.0.0 --port 8001 --reload
 ```
 
-All endpoints must return 200. See `CAMPUS_BETA_TRACKER.md` for full checklist.
+Bind to `0.0.0.0` so a phone on the same Wi-Fi can reach it (`http://<LAN_IP>:8001/api`).
 
-## Phone Testing
+## Tests
 
-1. Find your LAN IP: `ip -4 addr | grep inet` (use the Wi‑Fi interface, e.g. `192.168.x.x`)
-2. On phone browser, open: `http://<LAN_IP>:8001/api/routes` — must load
-3. In the Flutter app: Profile → Settings → set Backend URL to `http://<LAN_IP>:8001/api`
+The suite runs against a real MongoDB (default `mongodb://127.0.0.1:27018`, override with
+`MONGO_TEST_URL`). Each test creates and drops its own database and uses a fake clock.
 
-## API Endpoints (frozen for testing)
+```bash
+mongod --dbpath ./.mongo-test --port 27018     # any MongoDB 6+ works (Docker is fine too)
+pytest -q
+```
 
-| Method | Path | Description |
-|--------|------|-------------|
-| GET | `/api/health` | Liveness check |
-| GET | `/api/` | Root message |
-| POST | `/api/seed-campus` | Seed demo data (clears existing) |
-| POST | `/api/users` | Create user |
-| GET | `/api/users/{id}` | Get user |
-| PATCH | `/api/users/{id}/role?role=pilot` | Toggle role |
-| GET | `/api/routes` | List routes |
-| POST | `/api/routes` | Create route (Pilot) |
-| GET | `/api/routes/{id}` | Get route |
-| POST | `/api/join-requests` | Request to join |
-| PATCH | `/api/join-requests/{id}/respond?action=accept` | Accept/decline |
-| GET | `/api/rides/{id}` | Get ride |
-| PATCH | `/api/rides/{id}/start` | Start ride |
-| PATCH | `/api/rides/{id}/complete` | Complete ride |
-| POST | `/api/contributions` | Submit contribution |
-| GET | `/api/planned-trips` | List planned trips |
-| GET | `/api/memories` | List memories |
-| GET | `/api/communities` | List communities |
+Also run the HTTP smoke test against a running server after backend changes:
+
+```bash
+./scripts/smoke_test.sh http://localhost:8001/api
+```
+
+## Auth (v1)
+
+```
+POST /api/v1/auth/otp/request {phone}         -> {ok, phone, dev_code?}   dev_code only outside prod
+POST /api/v1/auth/otp/verify  {phone, code}   -> {token, user, is_new}
+GET  /api/v1/me            (Bearer token)
+PATCH /api/v1/me           {name?, college?, workplace?, avatar?}
+GET  /api/v1/me/state      everything needed to resync after resume/reconnect
+WS   /api/v1/ws?token=...
+```
+
+Indian mobiles only for now (`+91`). OTP: 6 digits, 5 min validity, 5 attempts, 3 requests / 10 min.
+A real SMS provider is **not** wired up yet: `OTP_PROVIDER=dev` logs the code.
+
+## Legacy API (frozen)
+
+The current Flutter app still uses the unauthenticated legacy endpoints
+(`/api/users`, `/api/routes`, `/api/join-requests`, `/api/rides`, `/api/live/*`, ...).
+They're mounted only when `ENABLE_LEGACY_API` is on (default: everywhere except prod) and will be
+removed once the app moves to `/api/v1`.
+
+Live v0 behaviour after M0:
+- A pilot is invisible until their first real location fix.
+- The radar only shows pilots with a fix in the last 20 s.
+- `POST /api/live/location-update` returns **409** if the pilot isn't live. It never creates or revives a session.
+- Sessions with no fix for 120 s are ended by the sweeper (reason `no_location_updates`, pilot notified with `live_ended`).
+- Pending intercepts expire after 15 s (sweeper, survives restarts) or when the pilot stops (`pilot_offline`).

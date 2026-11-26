@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:dio/dio.dart' show DioException;
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:geolocator/geolocator.dart' as geo;
@@ -355,6 +356,15 @@ class PilotLiveNotifier extends StateNotifier<PilotLiveState> {
       if (pos == null) return;
       try {
         await api.liveLocationUpdate(pilotId, pos.latitude, pos.longitude);
+      } on DioException catch (e) {
+        // 409 = server says this pilot is no longer live (stopped elsewhere, or
+        // suspended after missing updates). Never keep showing "Live" when the
+        // server disagrees; the pilot must explicitly go live again.
+        if (e.response?.statusCode == 409) {
+          debugPrint('[PilotLive] Server ended live session; stopping tracking');
+          await _stopTracking();
+          state = const PilotLiveState();
+        }
       } catch (_) {}
     });
   }
