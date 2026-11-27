@@ -41,7 +41,7 @@ hitchr-env-backup*.zip
 hitchr-cursor-context.zip
 
 # Firebase / map client configs: keep out of this public repo
-google-services.json
+google-services*.json
 GoogleService-Info.plist
 **/.env
 
