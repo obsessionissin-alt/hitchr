@@ -233,3 +233,11 @@ cd hitchr-campus/backend
 - Verified: 101 tests pass, including S1–S12. S2 (3 pilots: one passes, one accepts then cancels, one completes, rider never restarts) passes. Background matcher confirmed on a running server.
 - Engine bugs found by the simulator and fixed: superseded pilots could never be re-asked; a pilot driving past was marked "arrived"; the rider's pilot list lagged a tick behind offers; stale "dropped" entries after a ride fell through.
 - Next: M2 real roads (OSRM on OSM for Dehradun first), then M3 app screens.
+
+### 2026-11-28: M2 real roads (UPES)
+- Mappls credentials work (OAuth, Autosuggest, Place Detail names, Reverse Geocode, Routing). The 7 founder pins were resolved to road coordinates through the routing API (`docs/field_sites/UPES_DEHRADUN.md`).
+- Real road from OpenStreetMap: a **T at Kandoli Chowk** (Pondha 2.09 km, UPES Bidholi 3.37 km, UPES Kandoli 0.43 km). Data in `backend/app/engine/data/upes_dehradun.json`, rebuilt by `backend/scripts/build_upes_network.py`. Cross-checked against Mappls (≤ 32 m apart; campus to campus 3.8 vs 3.9 km).
+- Router now handles junctions; rider pickups are labelled with nearby landmarks, nearby landmarks are offered as alternatives, and pickup direction follows the rider's actual route.
+- Engine bug found on the real road and fixed: a pickup just under 80 m ahead could be counted as "ahead" (projection clamped to the window edge).
+- Verified: 109 tests pass (twice), including new junction scenarios (campus to campus through the Chowk, Chowk pickups from both arms, Pondha-bound pilot carrying a Kandoli rider to the Chowk).
+- Next: M3 app screens on `/api/v1`, then the UPES field test.

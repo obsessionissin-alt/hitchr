@@ -1,7 +1,8 @@
 """Simulator scenarios S1–S12 (docs/INTERCEPTION_ARCHITECTURE.md section 12.2).
 
-All on virtual time against the real API + matcher, on the synthetic UPES corridor
-(Pondha → Kandoli → Bidholi, northbound = towards campus).
+All on virtual time against the real API + matcher, on the real UPES road from OpenStreetMap
+(Pondha → Kandoli Chowk at 2.09 km → UPES Bidholi at 5.46 km; northbound = towards Bidholi).
+Riders at 3000 m are near Dehradun Public School; pilots starting before 2091 m cross the Chowk.
 """
 import asyncio
 

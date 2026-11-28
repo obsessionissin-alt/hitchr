@@ -110,8 +110,10 @@ WebSocket events (`/api/v1/ws?token=`): `intercept.offered` (with `announce` tex
 `intercept.closed`, `intercept.updated`, `opportunities.updated`, `ride.updated`,
 `ride.missed_pickup`, `pilot.live_ended`. Always resync with `GET /api/v1/me/state` after reconnecting.
 
-Routing: `app/engine/routing.py`. M1 uses a synthetic UPES corridor (`app/engine/corridors.py`);
-M2 swaps in OSRM on OpenStreetMap.
+Routing: `app/engine/routing.py`. The default network is the real UPES Dehradun road (a T at Kandoli
+Chowk), stored in `app/engine/data/upes_dehradun.json` and loaded by `app/engine/corridors.py`.
+Rebuild it with `python scripts/build_upes_network.py` (fetches OpenStreetMap through Overpass).
+Road data © OpenStreetMap contributors, ODbL 1.0. OSRM for Delhi NCR comes later.
 
 ## Legacy API (frozen)
 

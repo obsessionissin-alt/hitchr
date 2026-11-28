@@ -80,12 +80,17 @@ def p_reach(slack_s: float) -> float:
 def locate_pickup(route: Route, progress_m: float, pickup: LatLng, pickup_bearing: float) -> tuple[str, float]:
     """Where the pickup lies on the pilot's route: ("ahead"|"passed"|"off_route"|"wrong_direction", s)."""
     poly = route.polyline
-    ahead_start = min(progress_m + AHEAD_MIN_M, poly.length)
-    if ahead_start < poly.length:
-        ahead = poly.project(pickup, s_min=ahead_start)
+    # Project onto the route from the pilot onwards (so a loop's earlier pass can't capture it), then
+    # apply the AHEAD_MIN margin to the true position. Windowing at progress + AHEAD_MIN instead would
+    # clamp a just-ahead pickup to the window edge and call it "ahead" when it is within ON_ROUTE_M.
+    from_pilot = min(max(progress_m, 0.0), poly.length)
+    if from_pilot < poly.length:
+        ahead = poly.project(pickup, s_min=from_pilot)
         if ahead.lateral <= ON_ROUTE_M:
             if angle_diff_deg(ahead.bearing, pickup_bearing) > DIRECTION_TOLERANCE_DEG:
                 return "wrong_direction", ahead.s
+            if ahead.s - progress_m < AHEAD_MIN_M:
+                return "passed", ahead.s
             return "ahead", ahead.s
     anywhere = poly.project(pickup)
     if anywhere.lateral <= ON_ROUTE_M:
@@ -109,6 +114,8 @@ def pickup_still_reachable(route: Route, progress_m: float, pickup: LatLng, pick
     if start >= poly.length:
         return None
     pr = poly.project(pickup, s_min=start)
+    if start > 0 and pr.s - start < 0.5:
+        return None  # clamped to the window edge: the pickup is further behind than PASSED_BEYOND_M
     if pr.lateral > ON_ROUTE_M or angle_diff_deg(pr.bearing, pickup_bearing) > DIRECTION_TOLERANCE_DEG:
         return None
     return pr.s

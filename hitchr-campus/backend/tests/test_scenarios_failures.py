@@ -147,7 +147,8 @@ async def test_s7_rider_no_show(sim):
     rider = await sim.rider("Riya", at_m=RIDER_AT, standoff_m=150)  # standing 150 m off the road
     pilot = await sim.pilot("Arjun", at_m=RIDER_AT - 2000)
     await sim.step()
-    ride = await pull_over_and_accept(sim, pilot)
+    pickup = (await rider.wait())["pickup"]  # off-road riders snap to the nearest road point (a bend here)
+    ride = await pull_over_and_accept(sim, pilot, at_m=ROAD.project((pickup["lat"], pickup["lng"])).s)
     await sim.step()
     assert (await rider.ride())["state"] == "at_point"
     r = await pilot.ride_event(ride["id"], "no_show")
@@ -189,7 +190,11 @@ async def test_s8b_two_pilots_accept_same_rider_simultaneously(sim):
     b.stop_at(RIDER_AT - 500)
     await sim.run(120, until=lambda: _both_stopped(a, b))
     await sim.run(6)
-    ra, rb = await asyncio.gather(a.accept_open_offer(), b.accept_open_offer())
+    # Look both offers up first, then fire the accepts together (otherwise a fast first accept
+    # supersedes the second offer before the second pilot even finds it).
+    oa, ob = await a.open_offer(), await b.open_offer()
+    assert oa and ob
+    ra, rb = await asyncio.gather(a.post(f"/intercepts/{oa['id']}/accept"), b.post(f"/intercepts/{ob['id']}/accept"))
     codes = sorted([ra.status_code, rb.status_code])
     assert codes == [200, 409]
     assert await db.rides.count_documents({"wait_id": rider.wait_id}) == 1

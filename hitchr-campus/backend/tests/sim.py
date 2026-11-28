@@ -1,4 +1,4 @@
-"""Interception simulator: scripted pilots and riders on the (synthetic) UPES corridor.
+"""Interception simulator: scripted pilots and riders on the real UPES road (OpenStreetMap).
 
 Everything goes through the real HTTP API and the real matcher, on virtual time (FakeClock).
 Notifications are captured per user instead of going to WebSockets.
@@ -10,16 +10,17 @@ Notifications are captured per user instead of going to WebSockets.
 """
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from typing import Any, Callable, Dict, List, Optional
 
 from app.db import db
-from app.engine.corridors import BIDHOLI, upes_road
+from app.engine.corridors import BIDHOLI, upes_through_road
 from app.interception import matcher
 from app.realtime import notification_hub
 from tests.conftest import auth, login
 
-ROAD = upes_road().polyline
+ROAD = upes_through_road().polyline  # Pondha → Kandoli Chowk (≈2.1 km) → UPES Bidholi, ≈5.5 km
 DT = 3.0
 
 
@@ -27,9 +28,13 @@ def pt(lat_lng, **extra) -> Dict[str, Any]:
     return {"lat": lat_lng[0], "lng": lat_lng[1], **extra}
 
 
-def off_road(s: float, metres_west: float):
-    lat, lng = ROAD.point_at(s)
-    return lat, lng - metres_west / 96_000.0  # ~96 km per degree of longitude at 30°N
+def off_road(s: float, metres: float, road=None):
+    """A point `metres` to the left of the road (perpendicular to its direction) at s."""
+    road = road or ROAD
+    lat, lng = road.point_at(s)
+    left = math.radians(road.bearing_at(s) - 90)
+    return (lat + metres * math.cos(left) / 111_320.0,
+            lng + metres * math.sin(left) / (111_320.0 * math.cos(math.radians(lat))))
 
 
 class SimUser:
@@ -52,8 +57,9 @@ class SimUser:
 
 
 class SimPilot(SimUser):
-    def __init__(self, sim, user, token, session, at_m, speed_kmh, direction):
+    def __init__(self, sim, user, token, session, at_m, speed_kmh, direction, road=None):
         super().__init__(sim, user, token)
+        self.road = road or ROAD  # the path this pilot drives along (s = metres along it)
         self.session_id = session["id"]
         self.s = at_m
         self.speed_kmh = speed_kmh
@@ -76,7 +82,7 @@ class SimPilot(SimUser):
 
     @property
     def position(self):
-        return off_road(self.s, self.detour_m) if self.mode == "detour" else ROAD.point_at(self.s)
+        return off_road(self.s, self.detour_m, self.road) if self.mode == "detour" else self.road.point_at(self.s)
 
     async def advance(self, dt: float) -> None:
         if not self.live or self.mode == "offline":
@@ -84,7 +90,7 @@ class SimPilot(SimUser):
         speed = 0.0
         if self.mode in ("driving", "detour"):
             step = self.speed_kmh / 3.6 * dt * self.direction
-            new_s = min(max(self.s + step, 0.0), ROAD.length)
+            new_s = min(max(self.s + step, 0.0), self.road.length)
             if self.stop_target is not None and (new_s - self.stop_target) * self.direction >= 0:
                 new_s, self.mode, self.stop_target = self.stop_target, "stopped", None
             speed = self.speed_kmh if self.mode != "stopped" else 0.0
@@ -155,23 +161,27 @@ class Sim:
         return r.json(), session["token"]
 
     async def pilot(self, name: str, at_m: float, to=BIDHOLI, speed_kmh: float = 35, seats: int = 1,
-                    direction: int = 1, wait_window_s: int = 0, vehicle: str = "bike") -> SimPilot:
+                    direction: int = 1, wait_window_s: int = 0, vehicle: str = "bike", road=None,
+                    dest_name: str = "UPES Bidholi") -> SimPilot:
+        """`road`: the polyline the pilot drives along (default Pondha → Bidholi); `to` must lie on it."""
+        road = road or ROAD
         user, token = await self._user(name)
         r = await self.client.post(
             "/api/v1/pilot/sessions",
-            json={"location": pt(ROAD.point_at(at_m)), "destination": pt(to, name="UPES Bidholi"),
+            json={"location": pt(road.point_at(at_m)), "destination": pt(to, name=dest_name),
                   "seats": seats, "vehicle_type": vehicle, "wait_window_s": wait_window_s},
             headers=auth(token),
         )
         assert r.status_code == 200, r.text
-        p = SimPilot(self, user, token, r.json(), at_m, speed_kmh, direction)
+        p = SimPilot(self, user, token, r.json(), at_m, speed_kmh, direction, road=road)
         self.pilots.append(p)
         return p
 
-    async def rider(self, name: str, at_m: float, to=BIDHOLI, standoff_m: float = 0.0,
-                    dest_name: str = "UPES Bidholi") -> SimRider:
+    async def rider(self, name: str, at_m: float = 0.0, to=BIDHOLI, standoff_m: float = 0.0,
+                    dest_name: str = "UPES Bidholi", at=None) -> SimRider:
+        """Stands at `at` (lat, lng) if given, else at_m along the Pondha → Bidholi road."""
         user, token = await self._user(name)
-        loc = off_road(at_m, standoff_m) if standoff_m else ROAD.point_at(at_m)
+        loc = at if at is not None else (off_road(at_m, standoff_m) if standoff_m else ROAD.point_at(at_m))
         r = await self.client.post("/api/v1/rider/waits",
                                    json={"location": pt(loc), "destination": pt(to, name=dest_name)},
                                    headers=auth(token))

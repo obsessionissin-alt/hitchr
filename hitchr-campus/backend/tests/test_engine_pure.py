@@ -1,12 +1,12 @@
-"""Pure engine tests: geometry, routing on the corridor, pair evaluation. No database."""
+"""Pure engine tests: geometry, routing on the UPES network, pair evaluation. No database."""
 import pytest
 
-from app.engine.corridors import BIDHOLI, KANDOLI, PONDHA, default_corridor_router
+from app.engine.corridors import BIDHOLI, KANDOLI, KANDOLI_CHOWK, PONDHA, default_corridor_router, upes_through_road
 from app.engine.geo import Polyline, angle_diff_deg, bearing_deg, haversine_m
 from app.engine.matching import PilotView, WaitView, evaluate, locate_pickup, p_reach
 
 ROUTER = default_corridor_router()
-ROAD = ROUTER.roads[0]
+ROAD = upes_through_road()  # Pondha → Kandoli Chowk → Bidholi
 
 
 def test_haversine_and_bearing():
@@ -18,7 +18,7 @@ def test_haversine_and_bearing():
 
 def test_projection_and_point_at_roundtrip():
     poly = ROAD.polyline
-    assert 5500 < poly.length < 7500
+    assert 5300 < poly.length < 5600  # OSM: 2091 m + 3371 m
     for s in (0, 1000, 3333, poly.length):
         pt = poly.point_at(s)
         pr = poly.project(pt)
@@ -46,9 +46,42 @@ def test_corridor_router_drive_both_directions():
     south = ROUTER.drive(BIDHOLI, KANDOLI)
     assert north and south
     assert abs(north.distance_m - ROAD.polyline.length) < 1
-    assert angle_diff_deg(north.polyline.bearing_at(10), south.polyline.bearing_at(10)) > 120
-    assert north.duration_s == pytest.approx(north.distance_m / ROAD.speed_mps, rel=1e-6)
+    shared = ROAD.polyline.point_at(3000)  # on the Bidholi arm, used by both trips
+    assert angle_diff_deg(north.polyline.project(shared).bearing, south.polyline.project(shared).bearing) > 170
+    assert north.duration_s == pytest.approx(north.distance_m / ROAD.speed_mps, rel=1e-4)
     assert ROUTER.drive((28.6, 77.2), BIDHOLI) is None  # Delhi isn't on this corridor
+
+
+def test_network_routes_through_kandoli_chowk():
+    # Campus to campus: Kandoli → Chowk → Bidholi. Mappls measures this trip at 3.9 km.
+    trip = ROUTER.drive(KANDOLI, BIDHOLI)
+    assert trip and 3700 < trip.distance_m < 4000
+    assert trip.road_id == "kandoli-arm+bidholi-arm"
+    assert trip.polyline.project(KANDOLI_CHOWK).lateral < 1  # passes through the junction
+    # Pondha → Kandoli never touches the Bidholi arm.
+    side = ROUTER.drive(PONDHA, KANDOLI)
+    assert side and side.distance_m < 2600 and "bidholi-arm" not in side.road_id
+    # Durations add up across legs.
+    assert trip.duration_s == pytest.approx(trip.distance_m / ROUTER.roads[0].speed_mps, rel=1e-3)
+    # Same arm still slices directly.
+    assert ROUTER.drive(BIDHOLI, ROAD.polyline.point_at(3000)).road_id == "bidholi-arm"
+
+
+def test_named_points_are_on_the_road():
+    assert len(ROUTER.points) == 9
+    for p in ROUTER.points:
+        assert ROUTER.snap(p.point).lateral < 1, p.name
+    near = ROUTER.points_near(KANDOLI_CHOWK, 60)
+    assert [p.name for p, _ in near][:2] == ["Kandoli Chowk", "Kandoli Chowk bus stand"]
+
+
+def test_pickup_at_the_chowk_serves_pilots_from_both_arms():
+    to_bidholi = ROUTER.drive(KANDOLI_CHOWK, BIDHOLI)
+    bearing = to_bidholi.polyline.bearing_at(0)
+    for origin in (PONDHA, KANDOLI):
+        route = ROUTER.drive(origin, BIDHOLI)
+        where, _ = locate_pickup(route, 0, KANDOLI_CHOWK, bearing)
+        assert where == "ahead", origin
 
 
 def _pilot(progress=0.0, speed=None, **kw):
@@ -70,7 +103,7 @@ def test_eligible_pilot_ahead():
     c = evaluate(_pilot(progress=1000, speed=9.7), _wait(at_s=3000))
     assert c.eligible and c.reason == "ok"
     assert 1990 < c.along_m < 2010
-    assert 190 < c.eta_s < 220  # ~2 km at ~35 km/h
+    assert 205 < c.eta_s < 240  # ~2 km: road model 30 km/h blended with observed 35 km/h
     assert c.progress > 0.9 and c.score > 0
 
 

@@ -1,33 +1,67 @@
-"""Known corridors.
+"""Known corridors (curated road networks).
 
-UPES_CORRIDOR is a SYNTHETIC approximation of the Pondha → UPES Kandoli → UPES Bidholi
-stretch (Dehradun), good enough for simulation and engine tests. The coordinates are
-hand-placed approximations, NOT surveyed road geometry. M2 replaces this with the real
-road from OpenStreetMap via OSRM, and the field test must not rely on these points.
+UPES Dehradun (first field site) is a T around Kandoli Chowk on Nanda Ki Chauki – Bhauwala Road:
+
+    Pondha ──(2.1 km)── Kandoli Chowk ──(3.4 km)── UPES Bidholi
+                             │
+                        (0.43 km) UPES Kandoli ── towards Premnagar
+
+Geometry comes from OpenStreetMap (data/upes_dehradun.json, built by
+scripts/build_upes_network.py). Road data © OpenStreetMap contributors, ODbL 1.0.
 """
-from app.engine.routing import CorridorRouter, corridor_from_points
+from __future__ import annotations
 
-# Approximate waypoints, south (Pondha) → north (Bidholi), ~6 km.
-UPES_WAYPOINTS = [
-    (30.3640, 77.9520),  # Pondha (approx.)
-    (30.3700, 77.9560),
-    (30.3765, 77.9600),
-    (30.3830, 77.9640),  # UPES Kandoli (approx.)
-    (30.3900, 77.9655),
-    (30.3975, 77.9660),
-    (30.4050, 77.9665),
-    (30.4125, 77.9668),
-    (30.4160, 77.9670),  # UPES Bidholi (approx.)
-]
+import json
+from functools import lru_cache
+from pathlib import Path
+from typing import Dict
 
-PONDHA = UPES_WAYPOINTS[0]
-KANDOLI = UPES_WAYPOINTS[3]
-BIDHOLI = UPES_WAYPOINTS[-1]
+from app.engine.geo import LatLng, Polyline
+from app.engine.routing import CorridorRouter, NamedPoint, Road, corridor_from_points
+
+DATA = Path(__file__).resolve().parent / "data"
+UPES_FILE = DATA / "upes_dehradun.json"
 
 
-def upes_road():
-    return corridor_from_points("upes-corridor", "Pondha–Kandoli–Bidholi road", UPES_WAYPOINTS, speed_kmh=35)
+@lru_cache(maxsize=None)
+def load_network(path: str = str(UPES_FILE)) -> Dict:
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def _point(name: str) -> LatLng:
+    for p in load_network()["points"]:
+        if p["name"] == name:
+            return p["lat"], p["lng"]
+    raise KeyError(name)
+
+
+def network_router(path: str = str(UPES_FILE)) -> CorridorRouter:
+    net = load_network(path)
+    roads = [corridor_from_points(r["id"], r["name"], r["coords"], net["speed_kmh"], start=r["start"], end=r["end"])
+             for r in net["roads"]]
+    points = [NamedPoint(name=p["name"], point=(p["lat"], p["lng"]), road_id=p["road"], ref=p.get("mappls_pin"))
+              for p in net["points"]]
+    return CorridorRouter(roads=roads, points=points)
+
+
+PONDHA = _point("Pondha")
+KANDOLI_CHOWK = _point("Kandoli Chowk")
+KANDOLI = _point("UPES Kandoli campus")
+BIDHOLI = _point("UPES Bidholi campus")
 
 
 def default_corridor_router() -> CorridorRouter:
-    return CorridorRouter(roads=[upes_road()])
+    return network_router()
+
+
+def upes_through_road() -> Road:
+    """Pondha → Kandoli Chowk → UPES Bidholi as one polyline (simulator and tests)."""
+    router = network_router()
+    route = router.drive(PONDHA, BIDHOLI)
+    return Road(id="upes-through", name="Pondha – Kandoli Chowk – Bidholi", polyline=route.polyline,
+                speed_mps=router.roads[0].speed_mps)
+
+
+def upes_kandoli_road() -> Polyline:
+    """UPES Kandoli campus → Kandoli Chowk → UPES Bidholi (the campus-to-campus trip)."""
+    return network_router().drive(KANDOLI, BIDHOLI).polyline

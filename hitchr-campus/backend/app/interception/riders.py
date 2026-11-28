@@ -7,7 +7,7 @@
 
 Pickup points: on corridors where students wait anywhere along the road (UPES), the pickup is
 the rider's own position snapped to the road, tagged with the direction they want to travel.
-Curated points (gates, chowks) are added in M2.
+Known places (gates, chowks, hostels) label that pickup and are offered as alternatives nearby.
 """
 from __future__ import annotations
 
@@ -29,6 +29,9 @@ WAIT_TTL_S = 30 * 60
 AWAY_FROM_PICKUP_M = 300
 DIRECTION_PROBE_M = 200
 MAX_WALK_S = 15 * 60
+NEAR_NAMED_POINT_M = 80  # "near Royal Stay hostel" label for the where-you-are pickup
+NAMED_OPTION_RADIUS_M = 400  # known places offered as alternative pickups (~5 min walk)
+MAX_NAMED_OPTIONS = 2
 
 
 def wait_view(wait: Dict[str, Any]) -> WaitView:
@@ -43,25 +46,57 @@ def wait_view(wait: Dict[str, Any]) -> WaitView:
     )
 
 
+def travel_bearing(provider, snap, dest) -> float:
+    """Direction a rider at `snap` must travel to reach `dest`.
+
+    Uses the network route when there is one (correct at junctions: from Kandoli Chowk, Bidholi
+    and Pondha are different arms). Falls back to "which way along this road gets closer" for
+    destinations off the network.
+    """
+    poly = snap.road.polyline
+    route = provider.drive(snap.point, dest)
+    if route is not None and route.distance_m >= 20:
+        return route.polyline.bearing_at(min(5.0, route.distance_m / 2))
+    forward = haversine_m(poly.point_at(snap.s + DIRECTION_PROBE_M), dest)
+    backward = haversine_m(poly.point_at(snap.s - DIRECTION_PROBE_M), dest)
+    return poly.bearing_at(snap.s) if forward <= backward else (poly.bearing_at(snap.s) + 180) % 360
+
+
 def plan_pickups(location: Dict, destination: Dict) -> List[Dict[str, Any]]:
+    """Pickup options: first where the rider is (snapped to the road), then known places nearby."""
     provider = get_routing_provider()
     here, dest = c.latlng(location), c.latlng(destination)
     snap = provider.snap(here)
     if snap is None:
         raise HTTPException(status_code=422, detail="You're not near a supported road yet")
-    poly = snap.road.polyline
-    forward = haversine_m(poly.point_at(snap.s + DIRECTION_PROBE_M), dest)
-    backward = haversine_m(poly.point_at(snap.s - DIRECTION_PROBE_M), dest)
-    bearing = poly.bearing_at(snap.s) if forward <= backward else (poly.bearing_at(snap.s) + 180) % 360
     walk_s = provider.walk_seconds(here, snap.point)
     if walk_s > MAX_WALK_S:
         raise HTTPException(status_code=422, detail="The nearest pickup road is too far to walk")
-    return [{
-        "pickup": c.point_doc(snap.point, bearing=round(bearing, 1), road_id=snap.road.id,
-                              name=f"{snap.road.name} (where you are)"),
+
+    points_near = getattr(provider, "points_near", None)
+    named = points_near(snap.point, NEAR_NAMED_POINT_M) if points_near else []
+    label = f"Near {named[0][0].name}" if named else snap.road.name
+    options = [{
+        "pickup": c.point_doc(snap.point, bearing=round(travel_bearing(provider, snap, dest), 1),
+                              road_id=snap.road.id, name=f"{label} (where you are)"),
         "walk_s": round(walk_s),
         "kind": "on_road",
     }]
+    for point, _ in (points_near(here, NAMED_OPTION_RADIUS_M) if points_near else []):
+        if haversine_m(point.point, snap.point) < NEAR_NAMED_POINT_M:
+            continue  # already where the rider is
+        psnap = provider.snap(point.point)
+        if psnap is None or haversine_m(point.point, dest) < NEAR_NAMED_POINT_M:
+            continue
+        options.append({
+            "pickup": c.point_doc(psnap.point, bearing=round(travel_bearing(provider, psnap, dest), 1),
+                                  road_id=psnap.road.id, name=point.name),
+            "walk_s": round(provider.walk_seconds(here, psnap.point)),
+            "kind": "named",
+        })
+        if len(options) >= 1 + MAX_NAMED_OPTIONS:
+            break
+    return options
 
 
 async def live_supply(option: Dict[str, Any], destination: Dict, user_id: str) -> Optional[Dict[str, Any]]:

@@ -24,7 +24,9 @@ Notes
 - Coordinates were resolved on 2026-11-28 by passing the pins as waypoints to the Mappls route API,
   which returns each one snapped to the road (every snap was within 0.5 m). Place Detail returns
   only names and addresses, not coordinates.
-- Real road geometry is still to be wired in for M2. Mappls returns it, but we won't commit Mappls
-  geometry to this public repo. The committed corridor will come from OpenStreetMap, with these
-  points as its anchors.
-- `backend/app/engine/corridors.py` remains a synthetic approximation until then.
+- **The road is a T at Kandoli Chowk** (30.387426, 77.970696): Pondha 2.09 km one way, UPES Bidholi
+  3.37 km the other, UPES Kandoli campus 0.43 km down the third arm (which continues to Premnagar).
+  The bus stand is on the Pondha arm, 37 m from the Chowk.
+- The engine uses OpenStreetMap geometry (`backend/app/engine/data/upes_dehradun.json`, ODbL),
+  anchored on these points. Mappls geometry is not committed (public repo); it was used only to
+  cross-check (≤ 32 m apart).

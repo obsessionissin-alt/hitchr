@@ -368,8 +368,9 @@ Every event carries a `version`. Clients drop stale versions and call `GET /me/s
 | Milestone | Scope | Exit criteria |
 |---|---|---|
 | **M0 Foundations** ✅ | As below, plus Firebase Phone Auth verification (`/api/v1/auth/firebase`) | 60 tests green; legacy smoke test passes |
-| **M1 Interception engine** (backend) | Routing-provider interface; route geometry (projection, along-route ETA, passed detection); v1 pilot sessions; rider waits; rolling matcher with offer slots; intercept + ride state machines with every failure path from 7.5; simulator on virtual time | Sims S1–S12 green on synthetic road geometry |
-| **M2 Real roads** | OSRM (car + foot) on a Delhi + Gurugram + Faridabad extract; `road_segments`; pickup points (curated + OSM bus stops); Mappls place search; re-run the simulator on real routes | Sims green on real Delhi/Gurugram/Faridabad routes; rider sees the top 3 pickup points for a real destination |
+| **M1 Interception engine** (backend) ✅ | Routing-provider interface; route geometry (projection, along-route ETA, passed detection); v1 pilot sessions; rider waits; rolling matcher with offer slots; intercept + ride state machines with every failure path from 7.5; simulator on virtual time | Sims S1–S12 green on synthetic road geometry |
+| **M2 Real roads, UPES** ✅ | Real UPES road network from OpenStreetMap (a T at Kandoli Chowk), network routing across junctions, named pickup places, route-based pickup direction; re-run the simulator on the real road | All sims green on the real road, plus junction scenarios (section 13B) |
+| **M2b Real roads, NCR** (after the UPES field test) | OSRM (car + foot) on a Delhi + Gurugram + Faridabad extract; pickup points (curated + OSM bus stops); Mappls place search | Sims green on real Delhi/Gurugram/Faridabad routes; rider sees the top 3 pickup points for a real destination |
 | **M3 App** | Flutter on `/api/v1`: Firebase login, Go Live (foreground service, TTS, speed-gated accept), Ready for pickup, opportunities, meet PIN and ride screens, Mappls map | Two physical Android phones complete S1 on a real road |
 | **M4 Field** | Staging HTTPS deploy; F1 then F2 | Your acceptance test passes; metrics recorded |
 
@@ -410,6 +411,31 @@ P1 starts after M5: ID/DL/RC verification, push via FCM HTTP v1 (the legacy API 
 | Contribution | Suggested = ₹5 × shared km, measured from the pilot's fixes during the ride. Paid / waived after the ride only (non-negotiable kept). | Matches `curr_context.md`. |
 
 **Not in M1** (by design): real road network and curated pickup points (M2), app screens (M3), detour opt-in, voice accept, ID / vehicle verification, push via FCM HTTP v1, SOS escalation beyond recording.
+
+## 13B. M2 as built: the real UPES road (2026-11-28)
+
+**The road is a T, not a line.** Everything is on Nanda Ki Chauki – Bhauwala Road (OSM `tertiary`):
+
+```
+Pondha ──(2.09 km)── Kandoli Chowk ──(3.37 km)── UPES Bidholi
+                          │
+                     (0.43 km) UPES Kandoli campus ──(0.8 km more)── towards Premnagar
+```
+
+Campus to campus is 3.80 km on OSM. Mappls measures 3.90 km and about 7.5 min, which includes the drive into the campus.
+
+| Topic | As built | Why |
+|---|---|---|
+| Road data | `backend/app/engine/data/upes_dehradun.json`, built by `backend/scripts/build_upes_network.py` from OpenStreetMap (ODbL, attribution in the file). The arms are the shortest main-road paths out of Kandoli Chowk. | OSM can be committed to a public repo; Mappls geometry can't. The two cross-check to within 32 m. |
+| Routing | `CorridorRouter` now routes across junctions (Dijkstra over the arms' end nodes); same-arm trips still slice directly. Speed is 30 km/h, from Mappls drive times. | The campus-to-campus trip turns at the Chowk; a single-road router can't route it. |
+| Named places | 9 points (Pondha, Kandoli Chowk, bus stand, both campuses, DPS, Avalon, Royal Stay, Sai temple), projected onto the road. The where-you-are pickup is labelled "Near X" within 80 m, and known places within 400 m are offered as alternative pickups. | Pilots and riders talk in landmarks. |
+| Pickup direction | Taken from the rider's network route to their destination (falls back to the old "which way gets closer" test off-network). | At the Chowk, Bidholi, Pondha and Kandoli are three different directions. |
+| Junction pickups | A rider at Kandoli Chowk heading to Bidholi is served by pilots from both the Pondha and the Kandoli arms; a Pondha-bound pilot is offered to a Kandoli-bound rider (drops them at the Chowk, about 0.4 km short). | Matches how students actually use the Chowk. |
+| Bug fixed | `locate_pickup` windowed its projection at pilot + 80 m, so a pickup 50 m ahead was clamped to the window edge and counted as "ahead" (within 30 m). It now projects from the pilot and applies the 80 m margin to the true position. `pickup_still_reachable` had the same edge effect. | Hidden by the synthetic road's curvature; the real road exposed it. |
+
+**Simulator:** pilots can drive any route (`road=`), and riders can stand at any place (`at=`). New scenarios are in `tests/test_scenarios_network.py`. 109 tests pass.
+
+**Not in M2:** OSRM and the NCR extract (M2b), off-network destinations beyond "closest point on the route", walking paths (walk time is still straight line × 1.3).
 
 ## 14. Risks and things to verify before M1
 
