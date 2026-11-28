@@ -9,7 +9,7 @@ import logging
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 from dotenv import load_dotenv
 
@@ -45,6 +45,17 @@ class Settings:
     enable_legacy_api: bool = True
     start_background_tasks: bool = True
     cors_origins: List[str] = field(default_factory=lambda: ["*"])
+    # Field-test web client at GET /field. None = default: on outside prod, off in prod.
+    enable_field_client: Optional[bool] = None
+    # When set, POST /api/v1/auth/otp/request must carry this access_key (public test tunnels),
+    # and POST /api/v1/auth/firebase is switched off (404).
+    field_access_key: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        if self.enable_field_client is None:
+            self.enable_field_client = self.env != "prod"
+        if not self.field_access_key:
+            self.field_access_key = None
 
     @property
     def is_prod(self) -> bool:
@@ -69,6 +80,8 @@ class Settings:
                 raise ValueError("OTP_PROVIDER=dev is not allowed in prod")
             if self.enable_dev_endpoints:
                 raise ValueError("ENABLE_DEV_ENDPOINTS must be false in prod")
+            if self.enable_field_client:
+                raise ValueError("ENABLE_FIELD_CLIENT must be false in prod")
         elif self.jwt_secret == _DEV_JWT_SECRET:
             logger.warning("Using the built-in dev JWT secret. Never use this outside local dev.")
 
@@ -102,6 +115,8 @@ def load_settings() -> Settings:
         enable_dev_endpoints=_bool("ENABLE_DEV_ENDPOINTS", non_prod),
         enable_legacy_api=_bool("ENABLE_LEGACY_API", non_prod),
         cors_origins=[o.strip() for o in origins.split(",") if o.strip()],
+        enable_field_client=_bool("ENABLE_FIELD_CLIENT", non_prod),
+        field_access_key=os.environ.get("FIELD_ACCESS_KEY", "").strip() or None,
     )
     s.validate()
     return s

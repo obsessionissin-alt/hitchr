@@ -1,0 +1,1439 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b57d0">
+<title>Hitchr Field Test</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<script id="leafletJs" defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--ink:#111418;--mut:#454c59;--line:#c9ced6;--pri:#0b57d0;--ok:#146c2e;--okbg:#ddf2e1;--warn:#7a4a00;--warnbg:#fff0cc;--bad:#b3261e;--badbg:#fde4e1}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-text-size-adjust:100%}
+header{position:sticky;top:0;z-index:1000;display:flex;gap:6px;align-items:center;padding:8px 12px;background:#fff;border-bottom:1px solid var(--line)}
+header b{flex:1;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chip{font-size:13px;font-weight:600;padding:3px 8px;border-radius:12px;background:#e6e8ec;white-space:nowrap}
+.chip.ok{background:var(--okbg);color:var(--ok)}.chip.warn{background:var(--warnbg);color:var(--warn)}.chip.bad{background:var(--badbg);color:var(--bad)}
+#mapwrap{position:relative;height:38vh;min-height:220px;background:#dde3ea}
+body.compact #mapwrap{height:24vh;min-height:150px}
+#map{position:absolute;top:0;left:0;right:0;bottom:0}
+#nomap{position:absolute;top:40%;left:16px;right:16px;text-align:center;font-weight:600}
+.mapbtn{position:absolute;right:10px;bottom:22px;z-index:900;min-height:40px;padding:6px 12px;font-size:14px;box-shadow:0 1px 4px rgba(0,0,0,.3)}
+main{padding:12px 12px 90px;max-width:640px;margin:0 auto}
+section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+h2{font-size:20px;margin:0 0 8px}h3{font-size:17px;margin:14px 0 6px}
+p{margin:6px 0}
+label{display:block;font-weight:700;margin:12px 0 4px}
+input,select{width:100%;font-size:18px;padding:11px 12px;border:2px solid var(--line);border-radius:10px;background:#fff;color:var(--ink)}
+input:focus,select:focus{border-color:var(--pri);outline:none}
+button{font:inherit;font-weight:700;min-height:52px;padding:10px 14px;border-radius:12px;border:2px solid var(--pri);background:#fff;color:var(--pri);cursor:pointer;touch-action:manipulation}
+button.pri{background:var(--pri);color:#fff}
+button.okb{background:var(--ok);border-color:var(--ok);color:#fff}
+button.bad{border-color:var(--bad);color:var(--bad)}
+button.link{border:0;min-height:36px;padding:4px 8px;font-size:14px}
+button:disabled{opacity:.45}
+.wide{width:100%;margin-top:10px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}.row>*{flex:1 1 0;min-width:0}
+.mut{color:var(--mut);font-size:15px}
+.card{border:2px solid var(--line);border-radius:12px;padding:12px;margin:10px 0;background:#fff}
+.offer{border-color:var(--pri);background:#edf3fe}
+.big{font-size:22px;font-weight:800}
+.pin{font-size:68px;font-weight:900;letter-spacing:14px;text-align:center;padding:8px 0;margin:6px 0;border:3px dashed var(--ink);border-radius:14px;background:#fffbe6}
+.banner{border-radius:12px;padding:12px;margin-bottom:12px;font-weight:700}
+.banner.bad{background:var(--badbg);color:var(--bad);border:2px solid var(--bad)}
+.banner.warn{background:var(--warnbg);color:var(--warn);border:2px solid #d9a400}
+.banner.ok{background:var(--okbg);color:var(--ok);border:2px solid var(--ok)}
+.badge{display:inline-block;padding:3px 9px;border-radius:8px;font-size:14px;font-weight:800;background:#e6e8ec}
+.badge.ok{background:var(--okbg);color:var(--ok)}.badge.warn{background:var(--warnbg);color:var(--warn)}.badge.pri{background:var(--pri);color:#fff}
+.list{max-height:40vh;overflow:auto;border:1px solid var(--line);border-radius:10px;margin-top:8px}
+.item{display:flex;justify-content:space-between;gap:8px;width:100%;border:0;border-bottom:1px solid var(--line);border-radius:0;min-height:50px;color:var(--ink);font-weight:600;text-align:left;background:#fff}
+.item.sel{background:#dce8ff}
+.item span:last-child{color:var(--mut);white-space:nowrap;font-weight:500}
+.seg{display:flex;gap:6px}.seg button{flex:1;min-width:0;padding:10px 4px}.seg button.on{background:var(--pri);color:#fff}
+.role button{min-height:72px;font-size:18px}
+.stars{display:flex;gap:6px}.star{flex:1;font-size:28px;color:#9aa0a6;border-color:var(--line);padding:4px}.star.on{color:#d18f00;border-color:#d18f00;background:#fff6dd}
+.tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}.tag{min-height:42px;font-size:15px;padding:6px 10px}.tag.on{background:var(--pri);color:#fff}
+#toasts{position:fixed;left:12px;right:12px;bottom:16px;z-index:2000;display:flex;flex-direction:column;gap:8px;pointer-events:none}
+.toast{background:#202124;color:#fff;padding:12px 14px;border-radius:10px;font-size:16px;font-weight:600;box-shadow:0 2px 8px rgba(0,0,0,.35)}.toast.err{background:var(--bad)}
+#logbox summary{font-weight:700;cursor:pointer;min-height:44px;line-height:44px}
+#logpre{white-space:pre-wrap;word-break:break-word;font:12px/1.35 ui-monospace,Consolas,monospace;max-height:50vh;overflow:auto;background:#15181d;color:#e8e8e8;padding:8px;border-radius:8px;margin:8px 0 0}
+.kv{font-size:13px;color:var(--mut);margin-top:8px;font-family:ui-monospace,Consolas,monospace}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header>
+  <b id="hdrName">Hitchr field test</b>
+  <span id="chipGps" class="chip">GPS off</span>
+  <span id="chipNet" class="chip ok">online</span>
+  <button id="btnLogout" class="link" type="button" hidden>Log out</button>
+</header>
+<div id="mapwrap">
+  <div id="map"></div>
+  <div id="nomap" hidden>Map unavailable (can't reach the map server). Everything else still works.</div>
+  <button id="btnFollow" class="mapbtn" type="button">Follow me: on</button>
+</div>
+<main>
+  <div id="banner" class="banner" hidden></div>
+  <div id="wakeWarn" class="banner warn" hidden>The screen may turn off by itself (Chrome refused to keep it on). Set the phone's screen timeout to 10 minutes and turn Battery saver off, or tap anywhere here to try again.</div>
+
+  <section id="secLoading" hidden><p>Loading…</p></section>
+
+  <section id="secLogin" hidden>
+    <h2>Log in</h2>
+    <label for="phone">Mobile number</label>
+    <div style="display:flex;gap:8px;align-items:center"><span class="big">+91</span><input id="phone" type="tel" inputmode="numeric" autocomplete="tel-national" maxlength="14" placeholder="10-digit number"></div>
+    <label for="akey">Access key (from the organiser)</label>
+    <input id="akey" type="password" autocomplete="off" placeholder="Access key">
+    <button id="btnLogin" class="pri wide" type="button">Log in</button>
+    <p class="mut">Test build: the login code is filled in automatically.</p>
+  </section>
+
+  <section id="secProfile" hidden>
+    <h2>Your name</h2>
+    <p class="mut">The other person sees your first name.</p>
+    <label for="pfName">Name</label>
+    <input id="pfName" maxlength="60" autocomplete="name">
+    <label for="pfCollege">College or workplace (optional)</label>
+    <input id="pfCollege" maxlength="100">
+    <button id="btnProfile" class="pri wide" type="button">Save</button>
+  </section>
+
+  <section id="secPost" hidden>
+    <h2>Ride finished</h2>
+    <p id="postInfo"></p>
+    <div id="postRate"></div>
+    <button id="btnPostDone" class="wide" type="button">Done</button>
+  </section>
+
+  <section id="secRide" hidden>
+    <h2 id="rideTitle"></h2>
+    <p id="ridePeer" class="big"></p>
+    <p id="rideInfo"></p>
+    <div id="rideNote" class="banner warn" hidden></div>
+    <div id="rideRiderPin" hidden>
+      <p class="mut">Show this PIN to your pilot when you meet:</p>
+      <div id="pinBig" class="pin"></div>
+    </div>
+    <div id="ridePilotCtl" hidden>
+      <button id="btnArrived" class="pri wide" type="button">I've arrived at the pickup</button>
+      <div id="pinEntry">
+        <label for="pinIn">Rider's 4-digit PIN</label>
+        <div class="row" style="margin-top:0"><input id="pinIn" type="tel" inputmode="numeric" maxlength="4" placeholder="PIN"><button id="btnMet" class="okb" type="button">Confirm PIN</button></div>
+      </div>
+      <button id="btnStart" class="okb wide" type="button">Start ride</button>
+      <button id="btnNoShow" class="bad wide" type="button">Rider didn't show up</button>
+      <p id="noShowHint" class="mut"></p>
+    </div>
+    <div id="rideRiderCtl" hidden>
+      <button id="btnRiderCancelPilot" class="bad wide" type="button">Cancel this pilot (keep waiting)</button>
+      <button id="btnRiderStop" class="bad wide" type="button">Stop waiting</button>
+    </div>
+    <button id="btnEnd" class="pri wide" type="button">End ride</button>
+    <button id="btnPilotCancel" class="bad wide" type="button">Cancel ride</button>
+    <div id="contribBox"></div>
+    <div id="rideRate"></div>
+    <div id="rideKv" class="kv"></div>
+  </section>
+
+  <section id="secPilot" hidden>
+    <h2 id="pTitle"></h2>
+    <p><span id="pMotion" class="badge"></span> <span id="pGpsWeak" class="badge warn" hidden>GPS weak: position not updating</span></p>
+    <div id="offerEmpty" class="mut" style="margin-top:10px">No rider requests right now. Keep driving towards your destination.</div>
+    <div id="offerBox"></div>
+    <p id="pSeats" class="mut"></p>
+    <button id="btnVoice" class="wide" type="button">Enable voice prompts</button>
+    <h3>Riders waiting ahead</h3>
+    <div id="aheadEmpty" class="mut">Nobody waiting on your route.</div>
+    <div id="aheadList"></div>
+    <button id="btnOffline" class="bad wide" type="button">Go offline</button>
+    <div id="pilotKv" class="kv"></div>
+  </section>
+
+  <section id="secRider" hidden>
+    <h2>Waiting for a pickup</h2>
+    <p id="wPickup" class="big"></p>
+    <p id="wInfo" class="mut"></p>
+    <div id="wAway" class="banner warn" hidden>You're more than 300 m from your pickup point. Pilots expect you there.</div>
+    <h3>Pilots approaching</h3>
+    <div id="oppEmpty" class="mut">No pilots heading your way yet. Stay at the pickup point.</div>
+    <div id="oppList"></div>
+    <div id="dropBox" hidden><h3>Why some pilots dropped off</h3><div id="dropList"></div></div>
+    <div class="row"><button id="btnExtend" type="button">Extend 30 min</button><button id="btnStopWait" class="bad" type="button">Stop waiting</button></div>
+  </section>
+
+  <section id="secHome" hidden>
+    <h2>What are you doing?</h2>
+    <div class="row role"><button id="rolePilot" type="button">I'm driving<br>(Pilot)</button><button id="roleRider" type="button">I need a ride<br>(Rider)</button></div>
+    <div id="homeBody" hidden>
+      <h3>Where are you going?</h3>
+      <p id="destNow" class="big"></p>
+      <input id="placeFilter" type="search" placeholder="Search places" autocomplete="off">
+      <div id="placesEmpty" class="mut" hidden>No known places nearby. Tap the map to drop a pin.</div>
+      <div id="placesList" class="list"></div>
+      <p class="mut">Or tap the map to set a destination pin. <button id="btnPlaces" class="link" type="button">Refresh list</button></p>
+      <div id="homePilot" hidden>
+        <label for="seats">Free seats</label><select id="seats"><option>1</option><option>2</option><option>3</option><option>4</option></select>
+        <label>Vehicle</label><div class="seg" id="vehSeg"><button type="button" data-v="bike">Bike</button><button type="button" data-v="scooter">Scooter</button><button type="button" data-v="car">Car</button></div>
+        <button id="btnGoLive" class="pri wide" type="button">Go Live</button>
+        <p class="mut">Keep this screen on and the phone mounted while live.</p>
+      </div>
+      <div id="homeRider" hidden>
+        <button id="btnFind" class="pri wide" type="button">Find pickup</button>
+        <p id="optEmpty" class="mut" hidden>No pickup options found here.</p>
+        <div id="optList"></div>
+      </div>
+    </div>
+  </section>
+
+  <details id="logbox">
+    <summary>Field log (<span id="logCount">0</span>)</summary>
+    <button id="btnCopyLog" class="wide" type="button">Copy log</button>
+    <pre id="logpre"></pre>
+  </details>
+</main>
+<div id="toasts"></div>
+<script>
+(function () {
+'use strict';
+var API = '/api/v1';
+function $(id) { return document.getElementById(id); }
+function el(tag, props, kids) {
+  var e = document.createElement(tag);
+  if (props) {
+    Object.keys(props).forEach(function (k) {
+      var v = props[k];
+      if (v === null || v === undefined || v === false) return;
+      if (k === 'text') e.textContent = v;
+      else if (k === 'cls') e.className = v;
+      else if (k.slice(0, 2) === 'on') e.addEventListener(k.slice(2), v);
+      else e.setAttribute(k, v === true ? '' : v);
+    });
+  }
+  (kids || []).forEach(function (c) {
+    if (c === null || c === undefined || c === false) return;
+    e.appendChild(typeof c === 'string' ? document.createTextNode(c) : c);
+  });
+  return e;
+}
+function show(id, on) { $(id).hidden = !on; }
+function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+var store = {
+  get: function (k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+  set: function (k, v) { try { localStorage.setItem(k, v); } catch (e) { /* storage blocked */ } },
+  del: function (k) { try { localStorage.removeItem(k); } catch (e) { /* storage blocked */ } }
+};
+
+var S = {
+  token: store.get('hx_token'), user: null, st: null, offset: 0,
+  role: store.get('hx_role') || '', vehicle: store.get('hx_vehicle') || 'bike', dest: null,
+  pos: null, fixBuf: [], fixResp: null, ahead: [], riderOpps: null, options: null,
+  places: [], placesNear: false, placesBusy: false, post: null, rated: {}, spoken: {}, seenIts: {}, itCards: {},
+  pilotNames: {}, seenOpps: {}, seenDrops: {}, lastRide: null, liveId: null, waitId: null, waitState: null,
+  voice: false, follow: true, wantWake: false, wake: null, endingOnPurpose: false, banner: null,
+  accBucket: '', gpsErr: '', gpsErrAt: 0, gpsWatch: null, lastStopped: null, lastGpsWeak: null,
+  online: true, placesLoadedOnce: false, wakeFailed: false, burned: {}, placesRetryAt: 0, placesFails: 0,
+  goneChecked: false
+};
+
+// ------------------------------------------------------------------ field log + toasts
+var LOG = [];
+function log(m) {
+  var line = new Date().toTimeString().slice(0, 8) + ' ' + m;
+  LOG.push(line);
+  if (LOG.length > 1000) LOG.shift();
+  $('logCount').textContent = String(LOG.length);
+  if ($('logbox').open) renderLog();
+}
+function renderLog() { $('logpre').textContent = LOG.slice(-300).join('\n'); }
+var recentToasts = {};
+function toast(msg, kind) {
+  msg = String(msg || '').slice(0, 300);
+  var t0 = Date.now();
+  if (recentToasts[msg] && t0 - recentToasts[msg] < 6000) return;
+  recentToasts[msg] = t0;
+  var t = el('div', { cls: 'toast ' + (kind || '') }, [msg]);
+  var box = $('toasts');
+  box.appendChild(t);
+  while (box.children.length > 3) box.removeChild(box.firstChild);
+  setTimeout(function () { if (t.parentNode) t.parentNode.removeChild(t); }, kind === 'err' ? 6500 : 3500);
+}
+function sid(id) { return id ? String(id).slice(-6) : '-'; }
+
+// ------------------------------------------------------------------ formatting
+function pt(s) {
+  if (!s) return null;
+  s = String(s);
+  if (!/(Z|[+-]\d\d:?\d\d)$/.test(s)) s += 'Z';  // server sends naive UTC
+  var t = Date.parse(s);
+  return isNaN(t) ? null : t;
+}
+function localOf(serverTs) { var t = pt(serverTs); return t === null ? null : t - S.offset; }
+function fmtDist(m) { if (m === null || m === undefined) return '?'; return m < 1000 ? Math.round(m) + ' m' : (m / 1000).toFixed(1) + ' km'; }
+function fmtEta(s) { if (s === null || s === undefined) return '?'; return s < 60 ? Math.round(s) + ' s' : Math.round(s / 60) + ' min'; }
+function fmtLeft(ms) { if (ms <= 0) return '0:00'; var s = Math.round(ms / 1000); return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2); }
+function fmtAgo(serverTs) { var t = localOf(serverTs); if (t === null) return ''; var s = Math.max(0, Math.round((Date.now() - t) / 1000)); return s < 60 ? s + ' s ago' : Math.round(s / 60) + ' min ago'; }
+var REASONS = {
+  stale: "pilot's GPS went quiet", full: "pilot's seats are full", self: "that's you",
+  wrong_direction: 'heading the other way', passed: 'already drove past your pickup',
+  off_route: "pilot's route doesn't pass your pickup", too_far: 'more than 10 min away',
+  cannot_make_it: "would reach the pickup before you can", not_useful: "doesn't take you far enough",
+  went_offline: 'went offline', cancelled_by_pilot: 'the pilot cancelled', cancelled_by_rider: 'the rider cancelled',
+  missed_pickup: 'the pilot missed the pickup', pilot_offline: 'the pilot went offline', no_show_rider: "the rider didn't show up",
+  pilot_declined: 'pilot declined', no_response: 'no response in time', pilot_passed_pickup: 'drove past the pickup',
+  rider_matched: 'another pilot took the rider', rider_not_waiting: 'rider stopped waiting', rider_cancelled: 'rider stopped waiting',
+  changed_route: 'pilot changed route', seats_full: 'seats full', deadline: 'expired', accepted: 'accepted',
+  pilot_chose_another_rider: 'you chose another rider', rider_already_matched: 'rider already matched'
+};
+function reasonText(r) { return REASONS[r] || String(r || 'unknown').replace(/_/g, ' '); }
+var RIDE_TITLES = { confirmed: 'Heading to the pickup', at_point: 'At the pickup', met: 'Met - ready to start', in_ride: 'On the ride', ended: 'Ride ended', settled: 'Ride settled', cancelled: 'Ride cancelled' };
+
+// ------------------------------------------------------------------ API
+function ApiError(status, code, message, network) {
+  this.name = 'ApiError'; this.status = status; this.code = code; this.message = message; this.network = !!network;
+}
+ApiError.prototype = Object.create(Error.prototype);
+function detailMsg(d, status) {
+  if (d === null || d === undefined) return status >= 500 ? 'Server error ' + status : 'Error ' + status;
+  if (typeof d === 'string') return d;
+  if (Array.isArray(d)) {
+    return d.map(function (x) { var loc = (x.loc || []).slice(1).join('.'); return (loc ? loc + ': ' : '') + (x.msg || ''); }).join('; ');
+  }
+  if (d.message) return String(d.message);
+  return JSON.stringify(d).slice(0, 200);
+}
+// Every request has a timeout: on weak 4G a fetch can otherwise hang for minutes and stall the loops.
+async function api(method, path, body, timeoutMs) {
+  var h = { 'Accept': 'application/json' };
+  if (body !== undefined) h['Content-Type'] = 'application/json';
+  if (S.token) h['Authorization'] = 'Bearer ' + S.token;
+  var res, txt;
+  var ctl = typeof AbortController === 'function' ? new AbortController() : null;
+  var timer = ctl ? setTimeout(function () { ctl.abort(); }, timeoutMs || 10000) : null;
+  try {
+    res = await fetch(API + path, { method: method, headers: h, body: body === undefined ? undefined : JSON.stringify(body), cache: 'no-store', signal: ctl ? ctl.signal : undefined });
+    txt = await res.text();
+  } catch (e) {
+    setOnline(false);
+    var timedOut = e && e.name === 'AbortError';
+    throw new ApiError(0, 'network', timedOut ? 'The server is not responding (slow network)' : 'No connection to the server', true);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  setOnline(true);
+  var data = null;
+  if (txt) { try { data = JSON.parse(txt); } catch (e) { data = null; } }
+  if (!res.ok) {
+    var d = data && data.detail;
+    var code = (d && typeof d === 'object' && !Array.isArray(d) && d.code) || String(res.status);
+    var err = new ApiError(res.status, code, detailMsg(d, res.status));
+    if (res.status === 401 && S.token && path.indexOf('/auth/') !== 0) {
+      err.handled = true;
+      logout('Session expired - please log in again');
+    }
+    throw err;
+  }
+  return data;
+}
+function setOnline(ok) {
+  if (S.online === ok) return;
+  S.online = ok;
+  var c = $('chipNet');
+  c.textContent = ok ? 'online' : 'no network';
+  c.className = 'chip ' + (ok ? 'ok' : 'bad');
+  log(ok ? 'Network back' : 'Network lost - retrying');
+  if (ok) wakeLoops();
+}
+function errLine(label, e) { return 'ERROR ' + label + ': ' + (e.status || 'net') + ' ' + (e.code || '') + ' ' + e.message; }
+// Button actions: disable while running, toast server errors, then resync from the server.
+// No automatic resend: on flaky 4G a POST often lands and only the reply is lost, and a resend would
+// show a confusing "already done" error. The resync shows what really happened instead.
+async function act(btn, label, fn, onErr) {
+  if (btn && btn.disabled) return undefined;
+  if (btn) btn.disabled = true;
+  try {
+    return await fn();
+  } catch (e) {
+    if (!e.handled) {
+      log(errLine(label, e));
+      if (!(onErr && onErr(e))) {
+        if (e.network) toast(e.message + ' - check the screen: it may have gone through. Try again if not.', 'err');
+        else toast(e.message, 'err');
+      }
+    }
+    if (S.token && S.user) quietResync();
+    return undefined;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+// 409 codes that mean "this already happened" (e.g. the first try landed but its reply was lost).
+function alreadyDone(e, codes) {
+  if (e.status !== 409 || codes.indexOf(e.code) < 0) return false;
+  log('(' + e.code + ': already done - screen updated)');
+  toast('Already done - screen updated');
+  return true;
+}
+
+// ------------------------------------------------------------------ polling loops with backoff
+// Backoff is capped well below the engine's 20 s "fresh fix" limit, and sleeping loops are woken as soon
+// as the network is back (any request succeeds, the 'online' event, or the app becomes visible).
+var loops = {};
+function startLoop(name, every, fn, maxBackoff) {
+  if (loops[name]) return;
+  var L = { stop: false, fails: 0, wake: null, max: maxBackoff || 8000 };
+  loops[name] = L;
+  (async function () {
+    while (!L.stop) {
+      try { await fn(); L.fails = 0; } catch (e) {
+        if (e.network) {
+          L.fails++;
+          if (L.fails === 1 || L.fails % 10 === 0) log('Network: ' + name + ' failed ' + L.fails + 'x, backing off');
+        } else if (!e.handled) {
+          log(errLine(name, e));
+          toast(e.message, 'err');
+          L.fails = Math.min(L.fails + 1, 3);
+        }
+      }
+      if (L.stop) break;
+      var base = typeof every === 'function' ? every() : every;
+      var delay = L.fails ? Math.min(Math.max(L.max, base), base * Math.pow(2, Math.min(L.fails, 4))) : base;
+      await new Promise(function (resolve) {
+        var t = setTimeout(done, delay);
+        function done() { clearTimeout(t); L.wake = null; resolve(); }
+        L.wake = done;
+      });
+    }
+  })();
+}
+function wakeLoops() {
+  Object.keys(loops).forEach(function (k) { var L = loops[k]; if (L.fails) { L.fails = 0; if (L.wake) L.wake(); } });
+}
+function stopLoop(name) { var L = loops[name]; if (L) { L.stop = true; delete loops[name]; if (L.wake) L.wake(); } }
+function stopAllLoops() { Object.keys(loops).forEach(stopLoop); }
+
+// ------------------------------------------------------------------ GPS
+function freshPos(maxAgeMs) { return S.pos && Date.now() - S.pos.ts < (maxAgeMs || 30000); }
+function startGps() {
+  if (S.gpsWatch !== null) return;
+  if (!('geolocation' in navigator)) { toast('This browser has no location access', 'err'); return; }
+  S.gpsWatch = navigator.geolocation.watchPosition(onPos, onPosErr, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+  log('GPS watch started');
+}
+function onPos(p) {
+  var c = p.coords;
+  var fix = { lat: c.latitude, lng: c.longitude, acc: c.accuracy, speed: (c.speed === null || isNaN(c.speed)) ? null : c.speed, ts: Date.now() };
+  var first = !S.pos;
+  S.pos = fix;
+  S.fixBuf.push(fix);
+  if (S.fixBuf.length > 30) S.fixBuf.shift();
+  // Hysteresis so +/-15..25 m jitter outdoors doesn't log a line every second.
+  var gT = S.accBucket === 'good' ? 25 : 15, wT = S.accBucket === 'weak' ? 40 : 60;
+  var b = fix.acc <= gT ? 'good' : fix.acc <= wT ? 'ok' : 'weak';
+  if (b !== S.accBucket) { log('GPS accuracy ' + b + ' (+/-' + Math.round(fix.acc) + ' m)'); S.accBucket = b; }
+  S.gpsErr = '';
+  renderGpsChip();
+  updateMap(first);
+  if (S.token && S.user && !S.placesNear) autoLoadPlaces();
+}
+function onPosErr(e) {
+  var msg = e.code === 1 ? 'Location permission denied - allow location for this site (Chrome: lock icon > Permissions)'
+    : e.code === 2 ? 'GPS position unavailable - go outside, turn on Location' : 'GPS timeout - still waiting for a fix';
+  if (msg !== S.gpsErr || Date.now() - S.gpsErrAt > 30000) { log('GPS error: ' + msg); S.gpsErrAt = Date.now(); }
+  S.gpsErr = msg;
+  if (e.code === 1) toast(msg, 'err');
+  renderGpsChip();
+}
+function renderGpsChip() {
+  var c = $('chipGps');
+  if (!S.pos) { c.textContent = S.gpsErr ? 'GPS error' : 'GPS…'; c.className = 'chip ' + (S.gpsErr ? 'bad' : 'warn'); return; }
+  var age = Math.round((Date.now() - S.pos.ts) / 1000);
+  c.textContent = 'GPS +/-' + Math.round(S.pos.acc) + ' m' + (age > 10 ? ' (' + age + ' s old)' : '');
+  c.className = 'chip ' + (age > 20 || S.pos.acc > 50 ? 'bad' : S.pos.acc > 20 ? 'warn' : 'ok');
+}
+function mkFix(p, noSpeed) {
+  var f = { lat: +p.lat.toFixed(7), lng: +p.lng.toFixed(7), acc: Math.round(p.acc * 10) / 10 };
+  if (!noSpeed && p.speed !== null && p.speed >= 0) f.speed_kmh = Math.min(250, Math.round(p.speed * 36) / 10);
+  return f;
+}
+function here() { return { lat: +S.pos.lat.toFixed(7), lng: +S.pos.lng.toFixed(7) }; }
+
+// ------------------------------------------------------------------ wake lock + voice
+// A refused wake lock is retried only on a tap or when the app becomes visible again (not every resync).
+async function wakeOn(retry) {
+  S.wantWake = true;
+  if (retry) S.wakeFailed = false;
+  if (S.wake || S.wakeBusy || S.wakeFailed || document.visibilityState !== 'visible') return;
+  if (!('wakeLock' in navigator)) { if (!S.wakeFailed) log('Wake lock not supported in this browser'); S.wakeFailed = true; renderWakeWarn(); return; }
+  S.wakeBusy = true;
+  try {
+    var w = await navigator.wakeLock.request('screen');
+    S.wake = w;
+    log('Screen wake lock on');
+    w.addEventListener('release', function () { if (S.wake === w) S.wake = null; log('Screen wake lock released'); });
+    if (!S.wantWake) wakeOff();
+  } catch (e) {
+    log('Wake lock failed: ' + e.message);
+    S.wakeFailed = true;
+  } finally { S.wakeBusy = false; renderWakeWarn(); }
+}
+function wakeOff() {
+  S.wantWake = false;
+  if (S.wake) { var w = S.wake; S.wake = null; w.release().catch(function () {}); }
+  renderWakeWarn();
+}
+function renderWakeWarn() { show('wakeWarn', !!(S.wantWake && S.wakeFailed && !S.wake)); }
+function speak(text) {
+  if (!S.voice || !window.speechSynthesis) return false;
+  try {
+    var u = new SpeechSynthesisUtterance(text);
+    u.lang = 'en-IN';
+    window.speechSynthesis.speak(u);
+    return true;
+  } catch (e) { log('Voice failed: ' + e.message); return false; }
+}
+function speakOffer(it) {
+  if (!S.spoken[it.id] && speak(it.announce || 'Rider waiting ahead')) S.spoken[it.id] = 1;
+}
+function vibrate(pattern) { try { if (navigator.vibrate) navigator.vibrate(pattern || [250, 120, 250]); } catch (e) { /* unsupported */ } }
+
+// ------------------------------------------------------------------ resync from /me/state
+var syncP = null;
+function isActive() { var st = S.st; return !!(st && (st.pilot_session || st.rider_wait || st.ride)); }
+// fresh=true (after a mutation): don't reuse a GET that may have been answered before the POST landed;
+// wait for it, then read again. Any GET started after this call is fresh enough.
+function resync(fresh) {
+  if (!S.token) return Promise.resolve();
+  if (syncP) {
+    if (!fresh) return syncP;
+    return syncP.catch(function () { /* ignored: we read again */ }).then(function () { return resync(); });
+  }
+  syncP = (async function () {
+    var st = await api('GET', '/me/state', undefined, 8000);
+    if (!S.token) return;
+    S.offset = (pt(st.server_time) || Date.now()) - Date.now();
+    S.user = st.user;
+    S.st = st;
+    reconcile(st);
+    renderAll();
+  })().finally(function () { syncP = null; });
+  return syncP;
+}
+function quietResync() { resync(true).catch(function (e) { if (!e.handled) log(errLine('resync', e)); }); }
+
+function reconcile(st) {
+  var me = S.user.id;
+  var ps = st.pilot_session;
+  if (ps) {
+    if (S.liveId !== ps.id) {
+      S.liveId = ps.id; S.fixBuf = []; S.banner = null; S.lastStopped = null; S.burned = {};
+      log('Pilot LIVE (session ' + sid(ps.id) + ') to ' + (ps.destination && ps.destination.name || 'pin') + ', seats ' + ps.seats_free + '/' + ps.seats_total + ', ' + ps.vehicle_type);
+    }
+    startLoop('pfix', 3000, sendPilotFixes, 6000);
+    startLoop('popps', 3000, loadAhead);
+  } else if (S.liveId) {
+    stopLoop('pfix'); stopLoop('popps');
+    S.liveId = null; S.ahead = []; S.fixResp = null;
+    var carrying = st.ride && st.ride.role === 'pilot' && (st.ride.state === 'met' || st.ride.state === 'in_ride');
+    if (S.endingOnPurpose) { log('Went offline (by you)'); S.endingOnPurpose = false; }
+    else if (carrying) {
+      // The server ends a session after 2 min without GPS (locked phone, Chrome paused GPS); the ride stays on.
+      setBanner('warn', 'GPS stopped reaching the server for 2 minutes, so your live session ended. The ride is still on, but distance is no longer tracked. End the ride when you arrive.', 'carry');
+      log('Live session ended by the server while carrying (ride ' + sid(st.ride.id) + ' ' + st.ride.state + ') - probably no GPS for 2 min; ride distance no longer tracked');
+      toast('GPS lost - distance no longer tracked', 'err');
+      speak('GPS lost. End the ride when you arrive.');
+    }
+    else { setBanner('bad', "You're offline - your live session ended. Go Live again to continue."); log("You're offline: live session ended by the server"); toast("You're offline", 'err'); speak("You're offline"); }
+  }
+
+  var w = st.rider_wait;
+  if (w) {
+    if (S.waitId !== w.id) { S.waitId = w.id; S.banner = null; log('Rider waiting (wait ' + sid(w.id) + ') at ' + (w.pickup && w.pickup.name || 'pickup')); }
+    if (S.waitState !== w.state) { log('Wait ' + sid(w.id) + ': ' + (S.waitState || '-') + ' -> ' + w.state); S.waitState = w.state; }
+    startLoop('rfix', 5000, sendRiderFix);
+    startLoop('ropps', 2000, loadRiderOpps);
+  } else if (S.waitId) {
+    log('Wait ' + sid(S.waitId) + ' closed');
+    stopLoop('rfix'); stopLoop('ropps');
+    S.waitId = null; S.waitState = null; S.riderOpps = null;
+  }
+
+  var cur = {};
+  (st.intercepts || []).forEach(function (it) {
+    cur[it.id] = it;
+    if (!S.seenIts[it.id]) { S.seenIts[it.id] = it; onNewIntercept(it, me); }
+  });
+  Object.keys(S.seenIts).forEach(function (id) {
+    if (!cur[id]) { var it = S.seenIts[id]; delete S.seenIts[id]; onClosedIntercept(it, me); }
+  });
+
+  var r = st.ride;
+  var prev = S.lastRide;
+  if (r) {
+    if (!prev || prev.id !== r.id) {
+      if (prev) checkGoneRide(prev.id);
+      log('Ride ' + sid(r.id) + ' ' + r.state + ' with ' + (r.peer && r.peer.first_name) + ' (you are the ' + r.role + ')');
+      vibrate(); speak('Ride confirmed with ' + (r.peer && r.peer.first_name || 'your match'));
+      $('pinIn').value = '';
+    } else if (prev.state !== r.state) {
+      log('Ride ' + sid(r.id) + ': ' + prev.state + ' -> ' + r.state);
+      vibrate([200]);
+    }
+    if (r.missed_at && !(prev && prev.id === r.id && prev.missed_at)) {
+      log('Pilot passed the pickup (ride ' + sid(r.id) + ')');
+      if (r.role === 'pilot') speak('You passed the pickup. Turn back within 90 seconds.');
+    }
+    if (r.rider_at_point && !(prev && prev.id === r.id && prev.rider_at_point)) log('Rider reached the pickup point');
+    if (r.peer_connection === 'lost' && !(prev && prev.id === r.id && prev.lost)) log('Peer GPS lost (' + (r.peer_location && r.peer_location.age_s) + ' s old)');
+    S.lastRide = { id: r.id, state: r.state, missed_at: r.missed_at, rider_at_point: r.rider_at_point, lost: r.peer_connection === 'lost' };
+    store.set('hx_last_ride', r.id);
+  } else if (prev) {
+    S.lastRide = null;
+    if (S.banner && S.banner.tag === 'carry') S.banner = null;
+    checkGoneRide(prev.id);
+  } else if (!S.goneChecked) {
+    // After a reload: /me/state never returns an ended ride to the pilot (or a settled one to anyone),
+    // so look the last seen ride up once to bring the rating back.
+    var last = store.get('hx_last_ride');
+    if (last) checkGoneRide(last, true);
+  }
+  S.goneChecked = true;
+
+  if (ps || w) wakeOn(); else wakeOff();
+}
+
+async function onNewIntercept(it, me) {
+  if (it.pilot_id !== me) { log('A pilot is being asked about you (offer ' + sid(it.id) + ')'); return; }
+  log('OFFER ' + sid(it.id) + ': "' + (it.announce || '') + '" ETA ' + fmtEta(it.eta_s_at_offer) + ', ' + fmtDist(it.along_m_at_offer) + ' ahead, by ' + it.initiator);
+  vibrate([400, 150, 400]);
+  speakOffer(it);
+  // Bring the Accept button into view (after this resync has rendered the card): on a mounted phone
+  // it can otherwise sit below the fold.
+  setTimeout(function () {
+    var ent = $('offerBox')._k && $('offerBox')._k[it.id];
+    if (ent && ent.node.parentNode) { try { ent.node.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) { ent.node.scrollIntoView(); } }
+  }, 0);
+  try {
+    var full = await api('GET', '/intercepts/' + it.id);
+    S.itCards[it.id] = full.rider || {};
+    renderAll();
+  } catch (e) { /* card is optional */ }
+}
+async function onClosedIntercept(it, me) {
+  try {
+    var full = await api('GET', '/intercepts/' + it.id);
+    log('Offer ' + sid(it.id) + ' closed: ' + full.state + ' (' + (full.reason || '-') + ')');
+    // The engine never asks the same pilot session about this rider again after these.
+    if (it.pilot_id === me && ['declined', 'timed_out', 'passed'].indexOf(full.state) >= 0) S.burned[it.wait_id] = full.state;
+    if (it.pilot_id === me && full.state !== 'confirmed' && full.reason !== 'pilot_declined') toast('Request closed: ' + reasonText(full.reason));
+  } catch (e) { log('Offer ' + sid(it.id) + ' closed'); }
+  delete S.itCards[it.id];
+}
+function myRating(rv) { return rv.ratings && rv.ratings[rv.role === 'pilot' ? 'by_pilot' : 'by_rider']; }
+async function checkGoneRide(id, afterReload) {
+  try {
+    var rv = await api('GET', '/rides/' + id);
+    log('Ride ' + sid(id) + ' is now ' + rv.state + (rv.cancel_reason ? ' (' + rv.cancel_reason + ')' : '') + (rv.shared_distance_km !== undefined ? ', ' + rv.shared_distance_km + ' km' : '') + (afterReload ? ' (checked after reload)' : ''));
+    if ((rv.state === 'ended' || rv.state === 'settled') && !myRating(rv) && !S.rated[id]) {
+      S.post = rv;
+      renderAll();
+      return;
+    }
+    if (rv.state === 'cancelled' && !afterReload) {
+      toast('Ride cancelled: ' + reasonText(rv.cancel_reason), 'err');
+      speak('Ride cancelled');
+    }
+    if (rv.state !== 'ended' || myRating(rv)) clearLastRide(id);
+  } catch (e) {
+    if (e.status === 404) clearLastRide(id);
+    if (!e.handled) log('Could not load ride ' + sid(id) + ': ' + e.message);
+  }
+}
+function clearLastRide(id) { if (store.get('hx_last_ride') === id) store.del('hx_last_ride'); }
+function setBanner(kind, text, tag) { S.banner = text ? { kind: kind, text: text, tag: tag || '' } : null; }
+
+// ------------------------------------------------------------------ pilot loops
+async function sendPilotFixes() {
+  var ps = S.st && S.st.pilot_session;
+  if (!ps) return;
+  var fixes = S.fixBuf.splice(0, S.fixBuf.length).filter(function (f) { return Date.now() - f.ts < 20000; });
+  var heartbeat = false;
+  if (!fixes.length) {
+    if (!freshPos(20000)) { renderGpsChip(); return; }
+    fixes = [S.pos];
+    heartbeat = true;  // no new fix: the phone isn't moving. Drop the old speed so the server sees 0.
+  }
+  var body = { fixes: fixes.slice(-20).map(function (f) { return mkFix(f, heartbeat); }) };
+  var r;
+  try { r = await api('POST', '/pilot/sessions/' + ps.id + '/fixes', body, 6000); } catch (e) {
+    if (e.status === 409) { e.handled = true; log('Fixes rejected (409 ' + e.code + ')'); quietResync(); return; }
+    throw e;
+  }
+  S.fixResp = r;
+  if (r.stopped !== S.lastStopped) { log(r.stopped ? 'Server says STOPPED (can accept)' : 'Server says MOVING'); S.lastStopped = r.stopped; }
+  if (r.gps_weak !== S.lastGpsWeak) { if (r.gps_weak) log('Server: GPS too weak (>50 m), position frozen'); S.lastGpsWeak = r.gps_weak; }
+  if (r.state !== 'active') { log('Live session ended by server (state ' + r.state + ', probably arrived)'); quietResync(); }
+  renderPilotStatus();
+}
+async function loadAhead() {
+  var ps = S.st && S.st.pilot_session;
+  if (!ps) return;
+  try { S.ahead = await api('GET', '/pilot/sessions/' + ps.id + '/opportunities'); } catch (e) {
+    if (e.status === 409) { e.handled = true; return; }
+    throw e;
+  }
+  renderAll();
+}
+
+// ------------------------------------------------------------------ rider loops
+async function sendRiderFix() {
+  var w = S.st && S.st.rider_wait;
+  if (!w || !freshPos(20000)) return;
+  try { await api('POST', '/rider/waits/' + w.id + '/fixes', { fix: mkFix(S.pos) }, 8000); } catch (e) {
+    if (e.status === 409) { e.handled = true; quietResync(); return; }
+    throw e;
+  }
+}
+async function loadRiderOpps() {
+  var w = S.st && S.st.rider_wait;
+  if (!w || w.state !== 'ready') return;
+  var d;
+  try { d = await api('GET', '/rider/waits/' + w.id + '/opportunities'); } catch (e) {
+    if (e.status === 404) { e.handled = true; return; }
+    throw e;
+  }
+  S.riderOpps = d;
+  var now = {};
+  (d.opportunities || []).forEach(function (o) {
+    now[o.pilot_session_id] = 1;
+    S.pilotNames[o.pilot_session_id] = o.pilot && o.pilot.first_name;
+    if (!S.seenOpps[o.pilot_session_id]) log('Pilot ' + (o.pilot && o.pilot.first_name) + ' approaching: ETA ' + fmtEta(o.eta_s) + ', ' + fmtDist(o.along_m) + ' away (' + o.vehicle_type + ')');
+    if (o.offer_state && !(S.seenOpps[o.pilot_session_id] || {}).offer_state) log('Pilot ' + (o.pilot && o.pilot.first_name) + ' is being asked');
+    S.seenOpps[o.pilot_session_id] = { offer_state: o.offer_state };
+  });
+  Object.keys(S.seenOpps).forEach(function (k) { if (!now[k]) delete S.seenOpps[k]; });
+  (d.dropped || []).forEach(function (x) {
+    var key = (x.pilot_session_id || '') + '|' + x.at + '|' + x.reason;
+    if (!S.seenDrops[key]) { S.seenDrops[key] = 1; log('Dropped: ' + (S.pilotNames[x.pilot_session_id] || 'a pilot') + ' - ' + x.reason); }
+  });
+  if (d.state !== 'ready') quietResync();
+  renderAll();
+}
+
+// ------------------------------------------------------------------ places / destination
+// Automatic loads back off after a failure (5 s, 10 s, ... up to 60 s); "Refresh list" calls loadPlaces directly.
+function autoLoadPlaces() {
+  if (S.placesBusy || Date.now() < S.placesRetryAt) return;
+  loadPlaces();
+}
+async function loadPlaces() {
+  if (S.placesBusy) return;
+  S.placesBusy = true;
+  try {
+    var d;
+    if (S.pos) {
+      var q = '?lat=' + S.pos.lat.toFixed(6) + '&lng=' + S.pos.lng.toFixed(6);
+      d = await api('GET', '/places' + q + '&radius_m=3000');
+      if (!d.places.length) d = await api('GET', '/places' + q + '&radius_m=10000');
+      S.placesNear = true;
+    } else {
+      d = await api('GET', '/places');
+    }
+    S.places = d.places || [];
+    S.placesLoadedOnce = true;
+    S.placesFails = 0; S.placesRetryAt = 0;
+    log('Places loaded: ' + S.places.length + (S.placesNear ? ' near you' : ' (no GPS yet)'));
+    renderAll();
+  } catch (e) {
+    S.placesNear = false;
+    S.placesFails++;
+    S.placesRetryAt = Date.now() + Math.min(60000, 5000 * Math.pow(2, S.placesFails - 1));
+    if (!e.handled) log(errLine('places', e) + ' (retry in ' + Math.round((S.placesRetryAt - Date.now()) / 1000) + ' s)');
+  } finally { S.placesBusy = false; }
+}
+function destBody() { return { lat: +S.dest.lat.toFixed(7), lng: +S.dest.lng.toFixed(7), name: String(S.dest.name || 'Pin').slice(0, 120) }; }
+function setDest(d, why) {
+  S.dest = d; S.options = null;
+  log('Destination: ' + d.name + ' (' + d.lat.toFixed(5) + ', ' + d.lng.toFixed(5) + ')' + (why ? ' ' + why : ''));
+  renderAll();
+}
+
+// ------------------------------------------------------------------ actions
+async function doLogin(btn) {
+  var digits = $('phone').value.replace(/\D/g, '');
+  if (digits.length === 12 && digits.indexOf('91') === 0) digits = digits.slice(2);
+  if (digits.length === 11 && digits[0] === '0') digits = digits.slice(1);
+  if (!/^[6-9]\d{9}$/.test(digits)) { toast('Enter your 10-digit mobile number', 'err'); return; }
+  var key = $('akey').value.trim();
+  store.set('hx_key', key);
+  var phone = '+91' + digits;
+  await act(btn, 'login', async function () {
+    var r = await api('POST', '/auth/otp/request', { phone: phone, access_key: key || null });
+    var code = r.dev_code;
+    if (!code) { code = window.prompt('Enter the login code'); if (!code) return; }
+    var v = await api('POST', '/auth/otp/verify', { phone: phone, code: String(code).trim() });
+    S.token = v.token; store.set('hx_token', v.token); S.user = v.user;
+    log('Logged in: user ' + sid(v.user.id) + (v.is_new ? ' (new account)' : ''));
+    afterLogin();
+  }, function (e) { if (e.code === 'access_key') { toast('Wrong access key - ask the organiser', 'err'); return true; } return false; });
+}
+function afterLogin() {
+  startGps();
+  startLoop('state', function () { return isActive() ? 2000 : 8000; }, resync);
+  renderAll();
+}
+function logout(msg) {
+  stopAllLoops(); wakeOff();
+  store.del('hx_token');
+  S.token = null; S.user = null; S.st = null; S.liveId = null; S.waitId = null; S.lastRide = null; S.post = null;
+  S.seenIts = {}; S.places = []; S.placesNear = false; S.options = null; S.ahead = []; S.riderOpps = null;
+  if (msg) { toast(msg, 'err'); log(msg); } else log('Logged out');
+  renderAll();
+}
+async function saveProfile(btn) {
+  var name = $('pfName').value.trim();
+  if (!name) { toast('Enter your name', 'err'); return; }
+  var body = { name: name };
+  var college = $('pfCollege').value.trim();
+  if (college) body.college = college;
+  await act(btn, 'profile', async function () {
+    S.user = await api('PATCH', '/me', body);
+    log('Profile saved');
+    await resync(true);
+  });
+}
+async function goLive(btn) {
+  if (!S.dest) { toast('Pick a destination first', 'err'); return; }
+  if (!freshPos()) { toast('Waiting for GPS - step outside for a few seconds', 'err'); return; }
+  if (S.pos.acc > 50) toast('GPS is weak (+/-' + Math.round(S.pos.acc) + ' m) - it may take a moment to track you');
+  var body = { location: here(), destination: destBody(), seats: +$('seats').value, vehicle_type: S.vehicle, wait_window_s: 0 };
+  wakeOn(true);  // user gesture: the best moment to ask for the screen wake lock
+  await act(btn, 'go live', async function () {
+    var s = await api('POST', '/pilot/sessions', body, 15000);
+    log('Go Live OK: session ' + sid(s.id) + ' route v' + s.route_version + ' from +/-' + Math.round(S.pos.acc) + ' m');
+    S.banner = null;
+    await resync(true);
+  }, function (e) {
+    if (e.code === 'profile_incomplete') { S.user.name = ''; renderAll(); }
+    return alreadyDone(e, ['already_live']);
+  });
+}
+async function goOffline(btn) {
+  var ps = S.st && S.st.pilot_session;
+  if (!ps) return;
+  if (S.st.ride && !window.confirm('Going offline cancels your pickup. Go offline?')) return;
+  S.endingOnPurpose = true;
+  var ok = await act(btn, 'go offline', async function () {
+    await api('POST', '/pilot/sessions/' + ps.id + '/end');
+    return true;
+  });
+  if (!ok) S.endingOnPurpose = false;
+  quietResync();
+}
+async function acceptOffer(btn, it) {
+  await act(btn, 'accept', async function () {
+    var rv = await api('POST', '/intercepts/' + it.id + '/accept');
+    log('ACCEPTED offer ' + sid(it.id) + ' -> ride ' + sid(rv.id) + ' (' + rv.state + ')');
+    await resync(true);
+  }, function (e) {
+    if (e.code === 'moving') { toast('Pull over first - you must be stopped to accept', 'err'); speak('Pull over first'); return true; }
+    if (e.code === 'not_open' && /confirmed/.test(e.message)) return alreadyDone(e, ['not_open']);
+    return false;
+  });
+}
+async function declineOffer(btn, it) {
+  await act(btn, 'decline', async function () {
+    await api('POST', '/intercepts/' + it.id + '/decline');
+    S.burned[it.wait_id] = 'declined';
+    log('Declined offer ' + sid(it.id));
+    await resync(true);
+  });
+}
+async function offerLift(btn, o) {
+  var ps = S.st && S.st.pilot_session;
+  if (!ps) return;
+  await act(btn, 'offer lift', async function () {
+    var rv = await api('POST', '/pilot/sessions/' + ps.id + '/offer', { wait_id: o.wait_id });
+    log('Offered lift to wait ' + sid(o.wait_id) + ' -> ride ' + sid(rv.id));
+    await resync(true);
+  }, function (e) {
+    if (e.code === 'moving') { toast('Pull over first - you must be stopped to offer a lift', 'err'); return true; }
+    if (e.code === 'already_asked') S.burned[o.wait_id] = 'asked';
+    return false;
+  });
+}
+async function findPickup(btn) {
+  if (!S.dest) { toast('Pick a destination first', 'err'); return; }
+  if (!freshPos()) { toast('Waiting for GPS - step outside for a few seconds', 'err'); return; }
+  await act(btn, 'plan', async function () {
+    var d = await api('POST', '/rider/plans', { location: here(), destination: destBody() }, 15000);
+    S.options = d.options || [];
+    log('Plan: ' + S.options.length + ' pickup option(s): ' + S.options.map(function (o) {
+      return (o.pickup.name || '?') + ' walk ' + fmtEta(o.walk_s) + (o.live_supply ? ' / ' + o.live_supply.pilots_approaching + ' pilot(s)' : ' / no pilots');
+    }).join('; '));
+    renderAll();
+  });
+}
+async function chooseOption(btn, o) {
+  if (!freshPos()) { toast('Waiting for GPS', 'err'); return; }
+  // The server rounds bearings to 0.1 deg, so 359.96 comes back as 360.0, which /rider/waits rejects (lt=360).
+  var pickup = { lat: o.pickup.lat, lng: o.pickup.lng, bearing: (+o.pickup.bearing) % 360, road_id: o.pickup.road_id || null, name: o.pickup.name ? String(o.pickup.name).slice(0, 120) : null };
+  await act(btn, 'ready for pickup', async function () {
+    var w = await api('POST', '/rider/waits', { location: here(), destination: destBody(), pickup: pickup }, 15000);
+    log('Ready for pickup: wait ' + sid(w.id) + ' at ' + (w.pickup && w.pickup.name) + ', walk ' + fmtEta(w.walk_s));
+    S.options = null; S.banner = null;
+    await resync(true);
+  }, function (e) { return alreadyDone(e, ['already_waiting']); });
+}
+async function pingPilot(btn, o) {
+  var w = S.st && S.st.rider_wait;
+  if (!w) return;
+  await act(btn, 'ask pilot', async function () {
+    var r = await api('POST', '/rider/waits/' + w.id + '/ping', { pilot_session_id: o.pilot_session_id });
+    log('Asked pilot ' + (o.pilot && o.pilot.first_name) + ': offer ' + sid(r.intercept_id) + ' ' + r.state);
+    toast('Asked ' + (o.pilot && o.pilot.first_name || 'the pilot'));
+    await loadRiderOpps();
+  });
+}
+async function stopWaiting(btn) {
+  var w = S.st && S.st.rider_wait;
+  if (!w || !window.confirm('Stop waiting for a ride?')) return;
+  await act(btn, 'stop waiting', async function () {
+    await api('POST', '/rider/waits/' + w.id + '/cancel');
+    log('Stopped waiting');
+    await resync(true);
+  });
+}
+async function extendWait(btn) {
+  var w = S.st && S.st.rider_wait;
+  if (!w) return;
+  await act(btn, 'extend', async function () {
+    await api('POST', '/rider/waits/' + w.id + '/extend');
+    log('Wait extended 30 min'); toast('Extended by 30 minutes');
+    await resync(true);
+  });
+}
+async function rideEvent(btn, type, extra) {
+  var r = S.st && S.st.ride;
+  if (!r) return;
+  var body = { type: type };
+  if (extra) Object.keys(extra).forEach(function (k) { body[k] = extra[k]; });
+  await act(btn, 'ride ' + type, async function () {
+    var rv = await api('POST', '/rides/' + r.id + '/events', body);
+    log('Ride event ' + type + ' OK -> ' + rv.state);
+    if (type === 'met') $('pinIn').value = '';
+    await resync(true);
+  }, function (e) {
+    // bad_state "(<state>)" past the step we asked for: an earlier tap landed and only its reply was lost.
+    var AHEAD = { arrived: ['at_point', 'met', 'in_ride', 'ended', 'settled'], met: ['met', 'in_ride', 'ended', 'settled'],
+      start: ['in_ride', 'ended', 'settled'], end: ['ended', 'settled'] };
+    var m = /\((\w+)\)/.exec(e.message || '');
+    return !!(m && AHEAD[type] && AHEAD[type].indexOf(m[1]) >= 0) && alreadyDone(e, ['bad_state']);
+  });
+}
+
+// ------------------------------------------------------------------ keyed lists (tap-safe re-render)
+function keyedList(box, items, keyFn, create, update) {
+  var map = box._k || (box._k = {});
+  var seen = {};
+  items.forEach(function (it, i) {
+    var k = keyFn(it);
+    seen[k] = 1;
+    var ent = map[k];
+    if (!ent) { ent = map[k] = create(it); }
+    ent.it = it;
+    update(ent, it);
+    if (box.children[i] !== ent.node) box.insertBefore(ent.node, box.children[i] || null);
+  });
+  Object.keys(map).forEach(function (k) { if (!seen[k]) { box.removeChild(map[k].node); delete map[k]; } });
+}
+
+// ------------------------------------------------------------------ rendering
+function renderAll() {
+  var logged = !!S.token;
+  $('btnLogout').hidden = !logged;
+  show('secLogin', !logged);
+  show('secLoading', logged && !S.st);
+  var needProfile = logged && S.user && !(S.user.name || '').trim();
+  show('secProfile', !!needProfile);
+  $('hdrName').textContent = S.user && S.user.name ? 'Hitchr · ' + S.user.name.split(' ')[0] : 'Hitchr field test';
+  var st = logged && !needProfile ? S.st : null;
+  var ride = st && st.ride, ps = st && st.pilot_session, w = st && st.rider_wait;
+  var home = !!st && !ride && !ps && !w;
+  show('secPost', !!(st && S.post && !ride));
+  show('secRide', !!ride);
+  show('secPilot', !!ps);
+  show('secRider', !!(w && w.state === 'ready' && !ride));
+  show('secHome', home);
+  // Smaller map while an offer is open, so Accept is on screen without scrolling.
+  var offering = !!(ps && !ride && (st.intercepts || []).some(function (it) { return it.pilot_id === S.user.id && it.state === 'offered'; }));
+  if (document.body.classList.contains('compact') !== offering) {
+    document.body.classList.toggle('compact', offering);
+    if (map) setTimeout(function () { map.invalidateSize(); }, 50);
+  }
+  renderWakeWarn();
+  var b = $('banner');
+  b.hidden = !(S.banner && st);
+  if (S.banner) { b.className = 'banner ' + S.banner.kind; b.textContent = S.banner.text; }
+  if (S.post && st && !ride) renderPost();
+  if (ride) renderRide(ride);
+  if (ps) renderPilot(ps);
+  if (w && w.state === 'ready' && !ride) renderRiderWait(w);
+  if (home) {
+    if (!S.placesLoadedOnce || (!S.placesNear && S.pos)) autoLoadPlaces();
+    renderHome();
+  }
+  updateMap(false);
+}
+
+function renderHome() {
+  $('rolePilot').className = S.role === 'pilot' ? 'pri' : '';
+  $('roleRider').className = S.role === 'rider' ? 'pri' : '';
+  show('homeBody', !!S.role);
+  show('homePilot', S.role === 'pilot');
+  show('homeRider', S.role === 'rider');
+  $('destNow').textContent = S.dest ? 'To: ' + S.dest.name : 'Choose a destination below';
+  Array.prototype.forEach.call($('vehSeg').children, function (bt) { bt.className = bt.getAttribute('data-v') === S.vehicle ? 'on' : ''; });
+  var f = $('placeFilter').value.trim().toLowerCase();
+  var items = S.places.filter(function (p) { return !f || p.name.toLowerCase().indexOf(f) >= 0; });
+  show('placesEmpty', !items.length);
+  keyedList($('placesList'), items, function (p) { return p.name + '|' + p.lat + '|' + p.lng; }, function () {
+    var a = el('span'), z = el('span');
+    var ent = {};
+    ent.node = el('button', { cls: 'item', type: 'button', onclick: function () { setDest({ lat: ent.it.lat, lng: ent.it.lng, name: ent.it.name }); } }, [a, z]);
+    ent.a = a; ent.z = z;
+    return ent;
+  }, function (ent, p) {
+    ent.a.textContent = p.name;
+    ent.z.textContent = p.distance_m !== undefined ? fmtDist(p.distance_m) : '';
+    ent.node.className = 'item' + (S.dest && S.dest.name === p.name && S.dest.lat === p.lat ? ' sel' : '');
+  });
+  var opts = S.role === 'rider' && S.options ? S.options : [];
+  keyedList($('optList'), opts, function (o) { return o.pickup.lat + ',' + o.pickup.lng + ',' + o.pickup.bearing; }, function () {
+    var ent = {};
+    ent.t = el('div', { cls: 'big' }); ent.m = el('p', { cls: 'mut' }); ent.s = el('p');
+    ent.node = el('div', { cls: 'card' }, [ent.t, ent.m, ent.s, el('button', { cls: 'okb wide', type: 'button', onclick: function (ev) { chooseOption(ev.currentTarget, ent.it); } }, ['Wait here'])]);
+    return ent;
+  }, function (ent, o) {
+    ent.t.textContent = o.pickup.name || 'Pickup point';
+    ent.m.textContent = 'Walk ' + fmtEta(o.walk_s) + (o.other_side ? ' · cross the road' : '') + (o.kind === 'named' ? ' · known place' : '');
+    ent.s.textContent = o.live_supply ? o.live_supply.pilots_approaching + ' pilot(s) heading your way, next in ' + fmtEta(o.live_supply.next_eta_s) : 'No pilots heading this way right now';
+  });
+  show('optEmpty', !!(S.options && !opts.length && S.role === 'rider'));
+}
+
+function renderPilotStatus() {
+  var r = S.fixResp;
+  var m = $('pMotion');
+  if (!r) { m.className = 'badge'; m.textContent = 'Waiting for first GPS update…'; }
+  else if (r.stopped) { m.className = 'badge ok'; m.textContent = 'STOPPED - you can accept'; }
+  else { m.className = 'badge'; m.textContent = 'MOVING'; }
+  show('pGpsWeak', !!(r && r.gps_weak));
+  $('pilotKv').textContent = r ? 'progress ' + r.progress_m + ' m · route v' + r.route_version + ' · prompt ' + (r.prompt_intercept_id ? sid(r.prompt_intercept_id) : '-') : '';
+}
+function renderPilot(ps) {
+  $('pTitle').textContent = 'LIVE to ' + (ps.destination && ps.destination.name || 'your pin');
+  $('pSeats').textContent = ps.seats_free + ' of ' + ps.seats_total + ' seats free · ' + ps.vehicle_type;
+  show('btnVoice', !S.voice);
+  renderPilotStatus();
+  var me = S.user.id;
+  var offers = (S.st.intercepts || []).filter(function (it) { return it.pilot_id === me && it.state === 'offered'; });
+  show('offerEmpty', !offers.length);
+  var aheadBy = {};
+  (S.ahead || []).forEach(function (o) { aheadBy[o.wait_id] = o; });
+  keyedList($('offerBox'), offers, function (it) { return it.id; }, function () {
+    var ent = {};
+    ent.t = el('div', { cls: 'big' }); ent.w = el('p'); ent.d = el('p', { cls: 'big' }); ent.cd = el('span', { cls: 'cd' });
+    ent.h = el('p', { cls: 'mut' });
+    ent.node = el('div', { cls: 'card offer' }, [ent.t, ent.w, ent.d, el('p', { cls: 'mut' }, ['Answer within ', ent.cd]), ent.h,
+      el('div', { cls: 'row' }, [
+        el('button', { cls: 'okb', type: 'button', onclick: function (ev) { acceptOffer(ev.currentTarget, ent.it); } }, ['Accept']),
+        el('button', { cls: 'bad', type: 'button', onclick: function (ev) { declineOffer(ev.currentTarget, ent.it); } }, ['Decline'])])]);
+    return ent;
+  }, function (ent, it) {
+    var card = S.itCards[it.id] || {};
+    var live = aheadBy[it.wait_id];
+    ent.t.textContent = (card.first_name || 'A rider') + ' is waiting' + (it.initiator === 'rider' ? ' and asked you' : '');
+    ent.w.textContent = 'Pickup: ' + (it.pickup && it.pickup.name || 'on your route');
+    ent.d.textContent = live ? fmtDist(live.along_m) + ' ahead · ETA ' + fmtEta(live.eta_s) : fmtDist(it.along_m_at_offer) + ' ahead · ETA ' + fmtEta(it.eta_s_at_offer) + ' (when asked)';
+    ent.cd.setAttribute('data-until', String(localOf(it.deadline_at) || 0));
+    ent.h.textContent = S.fixResp && S.fixResp.stopped ? 'You are stopped: you can accept.' : 'Pull over safely before you tap Accept.';
+  });
+  var offerByWait = {};
+  offers.forEach(function (it) { offerByWait[it.wait_id] = it; });
+  var ahead = S.ahead || [];
+  show('aheadEmpty', !ahead.length);
+  keyedList($('aheadList'), ahead, function (o) { return o.wait_id; }, function () {
+    var ent = {};
+    ent.t = el('div', { cls: 'big' }); ent.m = el('p', { cls: 'mut' }); ent.n = el('p', { cls: 'mut' });
+    ent.btn = el('button', { cls: 'wide', type: 'button', onclick: function (ev) {
+      if (!(S.fixResp && S.fixResp.stopped)) { toast('Pull over first - you must be stopped to offer a lift', 'err'); return; }
+      // Already being asked about this rider: offering a lift is accepting that request.
+      var open = ((S.st && S.st.intercepts) || []).filter(function (it) { return it.pilot_id === S.user.id && it.state === 'offered' && it.wait_id === ent.it.wait_id; })[0];
+      if (open) acceptOffer(ev.currentTarget, open); else offerLift(ev.currentTarget, ent.it);
+    } }, ['Offer lift']);
+    ent.node = el('div', { cls: 'card' }, [ent.t, ent.m, ent.n, ent.btn]);
+    return ent;
+  }, function (ent, o) {
+    ent.t.textContent = (o.pickup && o.pickup.name || 'Rider') + ' · ' + fmtDist(o.along_m);
+    ent.m.textContent = 'ETA ' + fmtEta(o.eta_s) + (o.destination_name ? ' · going to ' + o.destination_name : '') + (o.rider_walk_s ? ' · rider ' + fmtEta(o.rider_walk_s) + ' walk from pickup' : '');
+    var burned = !offerByWait[o.wait_id] && S.burned[o.wait_id];
+    ent.btn.hidden = !!burned;
+    ent.btn.textContent = offerByWait[o.wait_id] ? 'Accept (this rider is asking you, see above)' : 'Offer lift';
+    ent.n.hidden = !burned;
+    ent.n.textContent = burned ? 'You already ' + (burned === 'declined' ? 'declined' : burned === 'passed' ? 'passed' : burned === 'timed_out' ? 'missed' : 'had') + ' a request for this rider in this session, so you can\'t be matched again. Go offline and live again to retry.' : '';
+  });
+}
+
+function renderRiderWait(w) {
+  $('wPickup').textContent = w.pickup && w.pickup.name || 'Your pickup point';
+  var d = S.riderOpps;
+  var info = $('wInfo');
+  info.textContent = '';
+  info.appendChild(document.createTextNode('Walk ' + fmtEta(w.walk_s) + ' · going to ' + (w.destination && w.destination.name || 'pin') + ' · wait ends in '));
+  info.appendChild(el('span', { cls: 'cd', 'data-until': String(localOf(w.expires_at) || 0) }));
+  show('wAway', !!w.away_from_pickup);
+  var opps = d && d.opportunities ? d.opportunities : (w.opportunities || []);
+  show('oppEmpty', !opps.length);
+  keyedList($('oppList'), opps, function (o) { return o.pilot_session_id; }, function () {
+    var ent = {};
+    ent.t = el('div', { cls: 'big' }); ent.m = el('p'); ent.b = el('span', { cls: 'badge pri', text: 'Being asked now' });
+    ent.btn = el('button', { cls: 'wide', type: 'button', onclick: function (ev) { pingPilot(ev.currentTarget, ent.it); } }, ['Ask this pilot']);
+    ent.node = el('div', { cls: 'card' }, [ent.t, ent.m, ent.b, ent.btn]);
+    return ent;
+  }, function (ent, o) {
+    var p = o.pilot || {};
+    ent.t.textContent = (p.first_name || 'Pilot') + ' · ' + (o.vehicle_type || '') + (p.rating ? ' · ' + p.rating + '★' : '');
+    ent.m.textContent = 'ETA ' + fmtEta(o.eta_s) + ' · ' + fmtDist(o.along_m) + ' away · takes you ' + o.takes_you_pct + '% · ' + o.seats_free + ' seat(s)';
+    ent.b.hidden = o.offer_state !== 'offered';
+    ent.btn.hidden = o.offer_state === 'offered';
+  });
+  var drops = (d && d.dropped) || w.dropped || [];
+  show('dropBox', drops.length > 0);
+  keyedList($('dropList'), drops.slice().reverse(), function (x) { return (x.pilot_session_id || '') + '|' + x.at + '|' + x.reason; }, function () {
+    return { node: el('p', { cls: 'mut' }) };
+  }, function (ent, x) {
+    ent.node.textContent = (S.pilotNames[x.pilot_session_id] || (x.pilot_session_id ? 'A pilot' : 'Your match')) + ': ' + reasonText(x.reason) + ' · ' + fmtAgo(x.at);
+  });
+}
+
+function renderRide(r) {
+  var isP = r.role === 'pilot';
+  var pre = r.state === 'confirmed' || r.state === 'at_point';
+  var p = r.peer || {};
+  $('rideTitle').textContent = RIDE_TITLES[r.state] || r.state;
+  $('ridePeer').textContent = (isP ? 'Rider: ' : 'Pilot: ') + (p.first_name || '?') + (!isP && r.vehicle_type ? ' · ' + r.vehicle_type : '') + (p.rating ? ' · ' + p.rating + '★' : '');
+  var parts = ['Pickup: ' + (r.pickup && r.pickup.name || 'pin on map')];
+  if (r.peer_location && S.pos) parts.push((isP ? 'Rider' : 'Pilot') + ' is ' + fmtDist(distM(S.pos, r.peer_location)) + ' from you');
+  if (r.pickup && S.pos && pre) parts.push('You are ' + fmtDist(distM(S.pos, r.pickup)) + ' from the pickup');
+  if (r.shared_distance_km !== undefined && r.shared_distance_km !== null) parts.push('Shared ' + r.shared_distance_km + ' km');
+  $('rideInfo').textContent = parts.join(' · ');
+  var notes = [];
+  if (r.peer_connection === 'lost') notes.push((isP ? "Rider's" : "Pilot's") + ' location is ' + (r.peer_location && r.peer_location.age_s) + ' s old - connection lost?');
+  if (r.missed_at && pre) notes.push(isP ? 'You passed the pickup. Turn back within 90 s or the ride is cancelled.' : 'Your pilot passed the pickup. They have 90 s to come back.');
+  if (isP && r.rider_at_point && pre) notes.push('The rider is at the pickup point.');
+  $('rideNote').hidden = !notes.length;
+  $('rideNote').textContent = notes.join(' ');
+
+  show('rideRiderPin', !isP && (pre || r.state === 'met'));
+  $('pinBig').textContent = r.meet_pin || '';
+  show('ridePilotCtl', isP);
+  show('btnArrived', isP && r.state === 'confirmed');
+  show('pinEntry', isP && pre);
+  show('btnStart', isP && r.state === 'met');
+  // The server refuses no-show once the rider has reached the pickup point.
+  show('btnNoShow', isP && r.state === 'at_point' && !r.rider_at_point);
+  var hint = '';
+  if (isP && r.state === 'at_point' && r.rider_at_point) hint = 'The rider is at the pickup - ask for the PIN.';
+  else if (isP && r.state === 'at_point') {
+    var arrived = localOf(r.pilot_arrived_at);
+    var left = arrived ? arrived + 90000 - Date.now() : 0;
+    hint = left > 0 ? 'No-show allowed after waiting 90 s (' + Math.ceil(left / 1000) + ' s left).' : '';
+  }
+  $('noShowHint').textContent = hint;
+  show('rideRiderCtl', !isP && pre);
+  show('btnEnd', r.state === 'in_ride');
+  show('btnPilotCancel', isP && pre);
+
+  var cb = $('contribBox');
+  if (!isP && r.state === 'ended' && r.contribution && r.contribution.status === 'pending') buildContribution(cb, r);
+  else if (cb._rid) { cb._rid = null; cb.textContent = ''; }
+  var rb = $('rideRate');
+  if ((r.state === 'ended' || r.state === 'settled') && !myRating(r) && !S.rated[r.id]) buildRating(rb, r);
+  else if (rb._rid) { rb._rid = null; rb.textContent = ''; }
+  $('rideKv').textContent = 'ride ' + sid(r.id) + ' · ' + r.state + (r.free_cancel_until ? ' · free cancel until ' + new Date(localOf(r.free_cancel_until)).toTimeString().slice(0, 8) : '');
+}
+function renderPost() {
+  var r = S.post;
+  var c = r.contribution || {};
+  $('postInfo').textContent = 'Ride with ' + (r.peer && r.peer.first_name || '?') + ' · ' + (r.shared_distance_km || 0) + ' km' +
+    (c.status && c.status !== 'pending' ? ' · contribution ' + c.status + (c.amount ? ' ₹' + c.amount : '') : '');
+  buildRating($('postRate'), r);
+}
+function buildContribution(box, r) {
+  if (box._rid === r.id) return;
+  box._rid = r.id;
+  box.textContent = '';
+  var method = 'upi';
+  var sug = r.contribution.suggested || 0;
+  var amt = el('input', { type: 'number', inputmode: 'numeric', min: '0', max: '2000', step: '1', value: String(sug) });
+  var segBtns = ['upi', 'cash', 'waived'].map(function (m) {
+    return el('button', { type: 'button', 'data-m': m, onclick: function () { method = m; if (m === 'waived') amt.value = '0'; paint(); } }, [m === 'upi' ? 'UPI' : m === 'cash' ? 'Cash' : 'Waive']);
+  });
+  function paint() { segBtns.forEach(function (b) { b.className = b.getAttribute('data-m') === method ? 'on' : ''; }); }
+  paint();
+  // Typing an amount after "Waive" switches back to UPI (the server records amount > 0 as paid).
+  amt.addEventListener('input', function () { if (method === 'waived' && Number(amt.value) > 0) { method = 'upi'; paint(); } });
+  var submit = el('button', { cls: 'pri wide', type: 'button', onclick: function () {
+    var a = Number(amt.value);
+    if (!(a >= 0 && a <= 2000)) { toast('Amount must be 0 to 2000', 'err'); return; }
+    var m = a === 0 ? 'waived' : (method === 'waived' ? 'upi' : method);
+    act(submit, 'contribution', async function () {
+      var rv = await api('POST', '/rides/' + r.id + '/contribution', { amount: a, method: m });
+      log('Contribution sent: ₹' + a + ' (' + m + ') -> ' + rv.state);
+      toast('Contribution recorded');
+      await resync(true);
+    }, function (e) { return alreadyDone(e, ['bad_state']); });
+  } }, ['Send contribution']);
+  box.appendChild(el('h3', { text: 'Contribution' }));
+  box.appendChild(el('p', { cls: 'mut', text: 'Suggested ₹' + sug + ' for ' + (r.shared_distance_km || 0) + ' km. Pay the pilot directly; this only records it.' }));
+  box.appendChild(amt);
+  box.appendChild(el('div', { cls: 'seg', style: 'margin-top:8px' }, segBtns));
+  box.appendChild(submit);
+}
+function buildRating(box, r) {
+  if (box._rid === r.id) return;
+  box._rid = r.id;
+  box.textContent = '';
+  var stars = 0, tags = {};
+  var tagList = r.role === 'pilot' ? ['on_time', 'easy_to_find', 'polite', 'late', 'no_show'] : ['safe_driving', 'on_time', 'friendly', 'rash_driving', 'late'];
+  var starBtns = [1, 2, 3, 4, 5].map(function (n) {
+    return el('button', { cls: 'star', type: 'button', 'aria-label': n + ' stars', onclick: function () {
+      stars = n; starBtns.forEach(function (b, i) { b.className = 'star' + (i < n ? ' on' : ''); });
+    } }, ['★']);
+  });
+  var tagBtns = tagList.map(function (t) {
+    var b = el('button', { cls: 'tag', type: 'button', onclick: function () { tags[t] = !tags[t]; b.className = 'tag' + (tags[t] ? ' on' : ''); } }, [t.replace(/_/g, ' ')]);
+    return b;
+  });
+  var submit = el('button', { cls: 'pri wide', type: 'button', onclick: function () {
+    if (!stars) { toast('Tap 1 to 5 stars', 'err'); return; }
+    var chosen = tagList.filter(function (t) { return tags[t]; });
+    act(submit, 'rating', async function () {
+      await api('POST', '/rides/' + r.id + '/rating', { stars: stars, tags: chosen });
+      log('Rated ride ' + sid(r.id) + ': ' + stars + ' stars ' + chosen.join(','));
+      S.rated[r.id] = 1;
+      if (S.post && S.post.id === r.id) S.post = null;
+      clearLastRide(r.id);
+      toast('Thanks for rating');
+      renderAll();
+    }, function (e) {
+      if (e.code === 'already_rated') { S.rated[r.id] = 1; if (S.post && S.post.id === r.id) S.post = null; clearLastRide(r.id); renderAll(); return true; }
+      return false;
+    });
+  } }, ['Send rating']);
+  box.appendChild(el('h3', { text: 'Rate ' + (r.peer && r.peer.first_name || 'your ' + (r.role === 'pilot' ? 'rider' : 'pilot')) }));
+  box.appendChild(el('div', { cls: 'stars' }, starBtns));
+  box.appendChild(el('div', { cls: 'tags' }, tagBtns));
+  box.appendChild(submit);
+}
+
+// ------------------------------------------------------------------ map
+var map = null, mk = {}, didCenter = false;
+function distM(a, b) {
+  var R = 6371000, toR = Math.PI / 180;
+  var dLat = (b.lat - a.lat) * toR, dLng = (b.lng - a.lng) * toR;
+  var x = Math.sin(dLat / 2) * Math.sin(dLat / 2) + Math.cos(a.lat * toR) * Math.cos(b.lat * toR) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return 2 * R * Math.asin(Math.sqrt(x));
+}
+// Leaflet loads with `defer`, so a slow map CDN never blocks login or resume. Called on its load event.
+function initMap() {
+  if (map) return;
+  if (!window.L) {
+    if (!S.mapFailed) { S.mapFailed = true; $('nomap').hidden = false; $('btnFollow').hidden = true; log('Map library failed to load'); }
+    return;
+  }
+  $('nomap').hidden = true; $('btnFollow').hidden = false;
+  map = L.map('map', { zoomControl: true }).setView([22.6, 79.0], 5);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+  }).addTo(map);
+  map.on('click', onMapTap);
+  map.on('dragstart', function () { setFollow(false); });
+  log('Map ready');
+  updateMap(true);
+}
+function setFollow(on) {
+  S.follow = on;
+  $('btnFollow').textContent = 'Follow me: ' + (on ? 'on' : 'off');
+  $('btnFollow').className = 'mapbtn' + (on ? ' pri' : '');
+  if (on && map && S.pos) map.setView([S.pos.lat, S.pos.lng], Math.max(map.getZoom(), 16));
+}
+function onMapTap(e) {
+  var st = S.st;
+  if (!st || st.pilot_session || st.rider_wait || st.ride || !S.role) return;
+  setDest({ lat: e.latlng.lat, lng: e.latlng.lng, name: 'Pin on map' }, '(map tap)');
+}
+function setMarker(key, ll, style, label) {
+  if (!map) return;
+  var m = mk[key];
+  if (!ll) { if (m) { map.removeLayer(m); delete mk[key]; } return; }
+  if (!m) { m = mk[key] = L.circleMarker([ll.lat, ll.lng], style).addTo(map); }
+  else { m.setLatLng([ll.lat, ll.lng]); m.setStyle(style); }
+  if (label && m._lbl !== label) {
+    m._lbl = label;
+    var sp = document.createElement('span');
+    sp.textContent = label;  // DOM node, never an HTML string
+    if (m.getTooltip()) m.setTooltipContent(sp); else m.bindTooltip(sp, { direction: 'top', offset: [0, -8] });
+  }
+}
+function syncGroup(prefix, items) {
+  var keep = {};
+  items.forEach(function (x) { keep[prefix + x.key] = 1; setMarker(prefix + x.key, x.ll, x.style, x.label); });
+  Object.keys(mk).forEach(function (k) { if (k.indexOf(prefix) === 0 && !keep[k]) setMarker(k, null); });
+}
+function updateMap(first) {
+  if (!map) return;
+  var st = S.st || {};
+  var ride = st.ride, ps = st.pilot_session, w = st.rider_wait;
+  if (S.pos) {
+    if (!mk.acc) mk.acc = L.circle([S.pos.lat, S.pos.lng], { radius: S.pos.acc, color: '#0b57d0', weight: 1, fillOpacity: 0.08, interactive: false }).addTo(map);
+    else { mk.acc.setLatLng([S.pos.lat, S.pos.lng]); mk.acc.setRadius(S.pos.acc); }
+    setMarker('me', S.pos, { radius: 9, color: '#fff', weight: 3, fillColor: '#0b57d0', fillOpacity: 1 }, 'You');
+    if (S.follow) {
+      if (!didCenter || first) { map.setView([S.pos.lat, S.pos.lng], 16); didCenter = true; }
+      else map.panTo([S.pos.lat, S.pos.lng], { animate: false });
+    }
+  }
+  var dest = (ps && ps.destination) || (ride && ride.role === 'rider' && ride.rider_destination) || (w && w.destination) || (!ps && !w && !ride ? S.dest : null);
+  setMarker('dest', dest, { radius: 10, color: '#7a0d07', weight: 3, fillColor: '#d93025', fillOpacity: 0.9 }, dest ? 'Destination: ' + (dest.name || 'pin') : null);
+  var offer = ps && (st.intercepts || []).filter(function (it) { return it.pilot_id === S.user.id; })[0];
+  var pickup = (ride && ride.pickup) || (w && w.pickup) || (offer && offer.pickup) || null;
+  setMarker('pickup', pickup, { radius: 11, color: '#0b3d17', weight: 3, fillColor: '#1e8e3e', fillOpacity: 0.9 }, pickup ? 'Pickup: ' + (pickup.name || '') : null);
+  var peer = ride && ride.peer_location;
+  setMarker('peer', peer, { radius: 9, color: '#fff', weight: 3, fillColor: '#e8710a', fillOpacity: 1 }, peer ? (ride.role === 'rider' ? 'Pilot ' : 'Rider ') + (ride.peer && ride.peer.first_name || '') : null);
+  syncGroup('ahead:', ps && !ride ? (S.ahead || []).map(function (o) {
+    return { key: o.wait_id, ll: o.pickup, style: { radius: 7, color: '#5b2a86', weight: 2, fillColor: '#a142f4', fillOpacity: 0.8 }, label: 'Rider waiting: ' + (o.pickup.name || '') };
+  }) : []);
+  syncGroup('opp:', w && w.state === 'ready' && S.riderOpps ? (S.riderOpps.opportunities || []).filter(function (o) { return o.position; }).map(function (o) {
+    return { key: o.pilot_session_id, ll: o.position, style: { radius: 8, color: '#fff', weight: 2, fillColor: '#e8710a', fillOpacity: 1 }, label: (o.pilot && o.pilot.first_name || 'Pilot') + ' · ' + fmtEta(o.eta_s) };
+  }) : []);
+  syncGroup('opt:', !w && !ps && S.options ? S.options.map(function (o, i) {
+    return { key: String(i), ll: o.pickup, style: { radius: 8, color: '#1e8e3e', weight: 3, fillColor: '#fff', fillOpacity: 1 }, label: o.pickup.name || 'Pickup option' };
+  }) : []);
+}
+
+// ------------------------------------------------------------------ log copy
+function logText() {
+  var u = S.user || {};
+  return ['Hitchr field log', 'Copied: ' + new Date().toString(), 'Device: ' + navigator.userAgent,
+    'User: ' + (u.id || '-') + ' ' + (u.name || ''), 'Role choice: ' + (S.role || '-'), '---'].concat(LOG).join('\n');
+}
+async function copyLog() {
+  var t = logText();
+  try { await navigator.clipboard.writeText(t); toast('Log copied - paste it to the developer'); return; } catch (e) { /* fall back */ }
+  var ta = el('textarea', { style: 'position:fixed;top:0;left:0;opacity:0' });
+  ta.value = t;
+  document.body.appendChild(ta);
+  ta.select();
+  var ok = false;
+  try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+  document.body.removeChild(ta);
+  toast(ok ? 'Log copied - paste it to the developer' : 'Copy failed - open the log, long-press the text and copy it', ok ? '' : 'err');
+}
+
+// ------------------------------------------------------------------ wiring
+function wire() {
+  $('akey').value = store.get('hx_key') || '';
+  $('btnLogin').addEventListener('click', function (e) { doLogin(e.currentTarget); });
+  $('btnLogout').addEventListener('click', function () { if (window.confirm('Log out?')) logout(); });
+  $('btnProfile').addEventListener('click', function (e) { saveProfile(e.currentTarget); });
+  $('rolePilot').addEventListener('click', function () { S.role = 'pilot'; store.set('hx_role', 'pilot'); S.options = null; log('Role: pilot'); renderAll(); });
+  $('roleRider').addEventListener('click', function () { S.role = 'rider'; store.set('hx_role', 'rider'); log('Role: rider'); renderAll(); });
+  $('placeFilter').addEventListener('input', renderHome);
+  $('btnPlaces').addEventListener('click', function () { S.placesNear = false; loadPlaces(); });
+  Array.prototype.forEach.call($('vehSeg').children, function (b) {
+    b.addEventListener('click', function () { S.vehicle = b.getAttribute('data-v'); store.set('hx_vehicle', S.vehicle); renderHome(); });
+  });
+  $('btnGoLive').addEventListener('click', function (e) { goLive(e.currentTarget); });
+  $('btnFind').addEventListener('click', function (e) { findPickup(e.currentTarget); });
+  $('btnOffline').addEventListener('click', function (e) { goOffline(e.currentTarget); });
+  $('btnVoice').addEventListener('click', function () {
+    if (!window.speechSynthesis) { toast('No voice support in this browser', 'err'); return; }
+    S.voice = true; speak('Voice prompts on'); log('Voice enabled');
+    // Offers that arrived while voice was off were never spoken: say them now.
+    var me = S.user && S.user.id;
+    ((S.st && S.st.intercepts) || []).forEach(function (it) { if (it.pilot_id === me && it.state === 'offered') speakOffer(it); });
+    renderAll();
+  });
+  $('btnStopWait').addEventListener('click', function (e) { stopWaiting(e.currentTarget); });
+  $('btnExtend').addEventListener('click', function (e) { extendWait(e.currentTarget); });
+  $('btnArrived').addEventListener('click', function (e) { rideEvent(e.currentTarget, 'arrived'); });
+  $('btnMet').addEventListener('click', function (e) {
+    var pin = $('pinIn').value.replace(/\D/g, '');
+    if (pin.length !== 4) { toast('Enter the 4-digit PIN from the rider', 'err'); return; }
+    rideEvent(e.currentTarget, 'met', { pin: pin });
+  });
+  $('btnStart').addEventListener('click', function (e) { rideEvent(e.currentTarget, 'start'); });
+  $('btnEnd').addEventListener('click', function (e) { if (window.confirm('End the ride now?')) rideEvent(e.currentTarget, 'end'); });
+  $('btnNoShow').addEventListener('click', function (e) { if (window.confirm("Report that the rider didn't show up?")) rideEvent(e.currentTarget, 'no_show'); });
+  $('btnPilotCancel').addEventListener('click', function (e) { if (window.confirm('Cancel this pickup?')) rideEvent(e.currentTarget, 'cancel'); });
+  $('btnRiderCancelPilot').addEventListener('click', function (e) { if (window.confirm('Cancel this pilot? You keep waiting for the next one.')) rideEvent(e.currentTarget, 'cancel'); });
+  $('btnRiderStop').addEventListener('click', function (e) {
+    var r = S.st && S.st.ride;
+    if (!r || !window.confirm('Cancel the ride and stop waiting?')) return;
+    act(e.currentTarget, 'stop waiting', async function () {
+      await api('POST', '/rider/waits/' + r.wait_id + '/cancel');
+      log('Rider cancelled the ride and stopped waiting');
+      await resync(true);
+    });
+  });
+  $('btnPostDone').addEventListener('click', function () { if (S.post) clearLastRide(S.post.id); S.post = null; renderAll(); });
+  $('btnFollow').addEventListener('click', function () { setFollow(!S.follow); });
+  $('btnCopyLog').addEventListener('click', copyLog);
+  $('logbox').addEventListener('toggle', function () { if ($('logbox').open) renderLog(); });
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible') {
+      log('App visible again');
+      if (S.wantWake) wakeOn(true);
+      wakeLoops();
+      if (S.token) quietResync();
+    } else {
+      log('App hidden (screen off or switched app) - GPS updates may pause');
+    }
+  });
+  window.addEventListener('online', function () { log('Browser says online'); wakeLoops(); });
+  // A tap is a user gesture: retry a refused screen wake lock then.
+  document.addEventListener('click', function () { if (S.wantWake && S.wakeFailed && !S.wake) wakeOn(true); }, true);
+  window.addEventListener('error', function (e) { log('JS error: ' + e.message + ' @' + (e.lineno || '?')); });
+  window.addEventListener('unhandledrejection', function (e) { log('JS rejection: ' + (e.reason && e.reason.message || e.reason)); });
+  setInterval(function () {
+    Array.prototype.forEach.call(document.querySelectorAll('.cd'), function (s) {
+      var u = +s.getAttribute('data-until');
+      s.textContent = u ? fmtLeft(u - Date.now()) : '?';
+    });
+    renderGpsChip();
+    var r = S.st && S.st.ride;
+    if (r && r.role === 'pilot' && r.state === 'at_point') renderRide(r);
+  }, 1000);
+  setInterval(function () {
+    if (S.pos && isActive()) log('GPS +/-' + Math.round(S.pos.acc) + ' m, speed ' + (S.pos.speed === null ? '?' : (S.pos.speed * 3.6).toFixed(0) + ' km/h') + ', fix ' + Math.round((Date.now() - S.pos.ts) / 1000) + ' s old');
+  }, 60000);
+}
+
+wire();
+setFollow(true);
+if (window.L) initMap();
+else {
+  var ls = $('leafletJs');
+  ls.addEventListener('load', initMap);
+  ls.addEventListener('error', initMap);
+  window.addEventListener('load', initMap);  // backstop if the script events fired early
+}
+log('Field client loaded');
+if (S.token) afterLogin(); else renderAll();
+})();
+</script>
+</body>
+</html>

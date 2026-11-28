@@ -59,8 +59,10 @@ Also run the HTTP smoke test against a running server after backend changes:
 ## Auth (v1)
 
 ```
-POST /api/v1/auth/firebase    {id_token}      -> {token, user, is_new}    Firebase Phone Auth (production)
-POST /api/v1/auth/otp/request {phone}         -> {ok, phone, dev_code?}   only when OTP_PROVIDER=dev
+POST /api/v1/auth/firebase    {id_token}      -> {token, user, is_new}    Firebase Phone Auth (production);
+                               404 when FIELD_ACCESS_KEY is set
+POST /api/v1/auth/otp/request {phone, access_key?} -> {ok, phone, dev_code?}   only when OTP_PROVIDER=dev;
+                               access_key required (403 code access_key) when FIELD_ACCESS_KEY is set
 POST /api/v1/auth/otp/verify  {phone, code}   -> {token, user, is_new}    only when OTP_PROVIDER=dev
 GET  /api/v1/me            (Bearer token)
 PATCH /api/v1/me           {name?, college?, workplace?, avatar?}
@@ -96,6 +98,9 @@ GET  /api/v1/rider/waits/{id}/opportunities approaching pilots (ranked) + why ot
 POST /api/v1/rider/waits/{id}/ping          {pilot_session_id}   ask a specific pilot
 POST /api/v1/rider/waits/{id}/cancel | /extend
 
+Places
+GET  /api/v1/places?lat=&lng=&radius_m=     known places for destination pickers (nearest first, max 80)
+
 Intercepts and rides
 GET  /api/v1/intercepts/{id} · POST /api/v1/intercepts/{id}/accept (pilot must be stopped) | /decline
 GET  /api/v1/rides/{id}                     role-aware; PIN only to the rider; peer location before the ride
@@ -110,10 +115,28 @@ WebSocket events (`/api/v1/ws?token=`): `intercept.offered` (with `announce` tex
 `intercept.closed`, `intercept.updated`, `opportunities.updated`, `ride.updated`,
 `ride.missed_pickup`, `pilot.live_ended`. Always resync with `GET /api/v1/me/state` after reconnecting.
 
-Routing: `app/engine/routing.py`. The default network is the real UPES Dehradun road (a T at Kandoli
-Chowk), stored in `app/engine/data/upes_dehradun.json` and loaded by `app/engine/corridors.py`.
-Rebuild it with `python scripts/build_upes_network.py` (fetches OpenStreetMap through Overpass).
-Road data © OpenStreetMap contributors, ODbL 1.0. OSRM for Delhi NCR comes later.
+Routing: `app/engine/routing.py` (directed road graph: one-way roads, heading-aware snapping,
+pickup-safe roads). `app/engine/corridors.py` loads every network in `app/engine/data/`:
+
+- `upes_dehradun.json`: the UPES road (a T at Kandoli Chowk). Rebuild: `python scripts/build_upes_network.py`.
+- `gurugram-sector43.json`: Sector 43 and around (city grid). Rebuild:
+  `python scripts/build_area_network.py gurugram-sector43 --bbox 28.438,77.062,28.472,77.108 --name "Gurugram: Sector 43 and around"`.
+
+Both fetch OpenStreetMap through Overpass. Road data © OpenStreetMap contributors, ODbL 1.0.
+A wider Delhi NCR area would use OSRM instead (see the architecture doc, M2b).
+
+## Field-test web client
+
+`GET /field` serves a single-page client (`app/field/static/index.html`) that drives the v1 API from
+Android Chrome, so two people can test the real engine without the Flutter app. It's on by default outside
+prod (`ENABLE_FIELD_CLIENT`), and prod refuses it. `scripts/field_test.ps1 [-AccessKey <key>]` starts
+MongoDB, the API (dev OTP, legacy and dev endpoints off, Firebase login off, `FIELD_ACCESS_KEY` set,
+2-day sessions) and a Cloudflare quick tunnel (`~/.hitchr-dev/cloudflared.exe`). Keys shorter than 12
+characters are refused; without `-AccessKey` it generates and prints one. `-RotateSecret` signs everyone
+out (new JWT secret). Tester instructions: `../docs/field_tests/RUNBOOK.md`.
+
+The access key lets its holder sign in as any phone number; share it only with the testers.
+While `FIELD_ACCESS_KEY` is set, `POST /api/v1/auth/firebase` returns 404, so the key is the only way in.
 
 ## Legacy API (frozen)
 

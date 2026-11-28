@@ -3,12 +3,14 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from app.auth.deps import current_user
 from app.clock import now
 from app.db import db
+from app.engine.geo import haversine_m
+from app.engine.routing import get_routing_provider
 from app.events import record_event
 from app.interception import common as c
 from app.interception import intercepts, matcher, pilots, riders, rides
@@ -32,6 +34,42 @@ class Fix(BaseModel):
     lng: float = Field(..., ge=-180, le=180)
     acc: Optional[float] = Field(None, ge=0)
     speed_kmh: Optional[float] = Field(None, ge=0, le=250)
+
+
+# ---------------------------------------------------------------- places
+
+MAX_PLACES = 80
+
+
+def _place(p, distance_m: Optional[float] = None) -> Dict[str, Any]:
+    lat, lng = p.point
+    out: Dict[str, Any] = {"name": p.name, "lat": round(float(lat), 7), "lng": round(float(lng), 7)}
+    if distance_m is not None:
+        out["distance_m"] = round(distance_m)
+    return out
+
+
+@router.get("/places")
+async def places(lat: Optional[float] = Query(None, ge=-90, le=90),
+                 lng: Optional[float] = Query(None, ge=-180, le=180),
+                 radius_m: float = Query(3000, gt=0, le=10000),
+                 user=Depends(current_user)):
+    """Known places (gates, chowks, hostels) for destination pickers; nearest first when lat/lng given."""
+    if (lat is None) != (lng is None):
+        raise HTTPException(status_code=422, detail="Give both lat and lng, or neither")
+    provider = get_routing_provider()
+    points = list(getattr(provider, "points", None) or [])
+    if lat is None:
+        return {"places": [_place(p) for p in points[:MAX_PLACES]]}
+    here = (lat, lng)
+    points_near = getattr(provider, "points_near", None)
+    if callable(points_near):
+        found = [(p, float(d)) for p, d in points_near(here, radius_m)]
+    else:
+        found = [(p, haversine_m(here, p.point)) for p in points]
+        found = [x for x in found if x[1] <= radius_m]
+    found.sort(key=lambda x: x[1])
+    return {"places": [_place(p, d) for p, d in found[:MAX_PLACES]]}
 
 
 # ---------------------------------------------------------------- pilot

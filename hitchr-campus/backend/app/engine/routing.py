@@ -15,7 +15,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Protocol, Sequence, Tuple
 
-from app.engine.geo import LatLng, Polyline, haversine_m
+from app.engine.geo import LatLng, Polyline, angle_diff_deg, haversine_m
 
 WALK_SPEED_MPS = 1.25
 WALK_DETOUR_FACTOR = 1.3
@@ -71,7 +71,7 @@ class Route:
 
 
 class RoutingProvider(Protocol):
-    def drive(self, origin: LatLng, destination: LatLng) -> Optional[Route]: ...
+    def drive(self, origin: LatLng, destination: LatLng, heading: Optional[float] = None) -> Optional[Route]: ...
 
     def walk_seconds(self, origin: LatLng, destination: LatLng) -> float: ...
 
@@ -83,9 +83,12 @@ class Road:
     id: str
     name: str
     polyline: Polyline
-    speed_mps: float  # typical travel speed (both directions)
+    speed_mps: float  # typical travel speed
     start: Optional[str] = None  # junction/end node ids; roads sharing a node connect there
     end: Optional[str] = None
+    oneway: bool = False  # True: drivable only from start to end (polyline order)
+    pickup_ok: bool = True  # riders may wait here (False: flyovers, underpasses, slip roads, motorways)
+    group: Optional[str] = None  # label used in Route.road_id (defaults to id), e.g. the street name
 
 
 @dataclass
@@ -98,40 +101,170 @@ class RoadSnap:
 
 @dataclass
 class NamedPoint:
-    """A place people know (gate, chowk, hostel), already projected onto a road."""
+    """A place people know (gate, chowk, hostel, metro station), already projected onto a road."""
     name: str
     point: LatLng
     road_id: Optional[str] = None
     ref: Optional[str] = None  # e.g. the Mappls pin it came from
+    kind: Optional[str] = None  # station, mall, bus_stop, ...
 
 
 Leg = Tuple[Road, float, float]  # drive along `road` from s0 to s1 (s1 < s0 = against its direction)
 
+GRID_DEG = 0.0025  # spatial index cell (~250-280 m)
+HEADING_TIE_M = 25.0  # with a known heading, consider roads up to this much further than the nearest
+HEADING_WEIGHT_M_PER_DEG = 0.5  # 60 deg off the heading costs as much as 30 m of extra distance
+MAX_ROUTE_LABELS = 4
+NODE_TOLERANCE_M = 2.0  # a snap this close to a road end may use that junction even against a one-way road
+ORIGIN_TIE_M = 8.0  # no heading: try every road this close to the nearest one and keep the fastest route
+DEST_TIE_M = 2.0  # destination on a junction: try every road meeting there
+DEST_SURFACE_TIE_M = 30.0  # destination nearest a flyover/underpass: prefer a surface road this much further
+MAX_TIED_SNAPS = 4
+U_TURN_PENALTY_S = 45.0  # known heading on a two-way road: turning round costs this much
+
 
 @dataclass
 class CorridorRouter:
+    """Routes on a curated road network: road polylines joined at named nodes.
+
+    Works for a three-arm campus corridor and for a small city grid alike. Roads may be one-way
+    (divided carriageways, roundabouts); routing is fastest-path (Dijkstra) over the directed graph.
+    """
     roads: List[Road] = field(default_factory=list)
     points: List[NamedPoint] = field(default_factory=list)
     max_snap_m: float = 400.0
+    _grid: Optional[Dict[Tuple[int, int], List[int]]] = field(default=None, init=False, repr=False)
+    _graph: Optional[Dict[str, List[Tuple[str, Road, bool]]]] = field(default=None, init=False, repr=False)
 
-    def snap(self, point: LatLng) -> Optional[RoadSnap]:
-        best: Optional[RoadSnap] = None
-        for road in self.roads:
-            pr = road.polyline.project(point)
-            if pr.lateral <= self.max_snap_m and (best is None or pr.lateral < best.lateral):
-                best = RoadSnap(road=road, s=pr.s, lateral=pr.lateral, point=pr.point)
-        return best
+    # -- snapping ----------------------------------------------------------
+    def _index(self) -> Dict[Tuple[int, int], List[int]]:
+        if self._grid is None:
+            grid: Dict[Tuple[int, int], List[int]] = {}
+            for i, road in enumerate(self.roads):
+                lats = [c[0] for c in road.polyline.coords]
+                lngs = [c[1] for c in road.polyline.coords]
+                for gx in range(math.floor(min(lats) / GRID_DEG), math.floor(max(lats) / GRID_DEG) + 1):
+                    for gy in range(math.floor(min(lngs) / GRID_DEG), math.floor(max(lngs) / GRID_DEG) + 1):
+                        grid.setdefault((gx, gy), []).append(i)
+            self._grid = grid
+        return self._grid
 
-    def drive(self, origin: LatLng, destination: LatLng) -> Optional[Route]:
-        a, b = self.snap(origin), self.snap(destination)
-        if a is None or b is None:
+    def snap_candidates(self, point: LatLng, radius_m: Optional[float] = None,
+                        for_pickup: bool = False) -> List[RoadSnap]:
+        """All roads within radius_m of point, nearest first (one snap per road)."""
+        radius = self.max_snap_m if radius_m is None else radius_m
+        dlat = radius / 111_320.0
+        dlng = radius / (111_320.0 * max(0.1, math.cos(math.radians(point[0]))))
+        grid = self._index()
+        seen: set = set()
+        found: List[RoadSnap] = []
+        for gx in range(math.floor((point[0] - dlat) / GRID_DEG), math.floor((point[0] + dlat) / GRID_DEG) + 1):
+            for gy in range(math.floor((point[1] - dlng) / GRID_DEG), math.floor((point[1] + dlng) / GRID_DEG) + 1):
+                for i in grid.get((gx, gy), ()):
+                    if i in seen:
+                        continue
+                    seen.add(i)
+                    road = self.roads[i]
+                    if for_pickup and not road.pickup_ok:
+                        continue
+                    pr = road.polyline.project(point)
+                    if pr.lateral <= radius:
+                        found.append(RoadSnap(road=road, s=pr.s, lateral=pr.lateral, point=pr.point))
+        found.sort(key=lambda x: x.lateral)
+        return found
+
+    def snap(self, point: LatLng, heading: Optional[float] = None, for_pickup: bool = False) -> Optional[RoadSnap]:
+        """Nearest road. With a travel heading, prefer a nearby road that can be driven that way
+        (on a divided road the GPS fix may be nearer the opposite carriageway)."""
+        cands = self.snap_candidates(point, for_pickup=for_pickup)
+        if not cands:
             return None
+        if heading is None:
+            return cands[0]
+
+        def cost(c: RoadSnap) -> float:
+            b = c.road.polyline.bearing_at(c.s)
+            off = angle_diff_deg(b, heading)
+            if not c.road.oneway:
+                off = min(off, angle_diff_deg((b + 180) % 360, heading))
+            return c.lateral + HEADING_WEIGHT_M_PER_DEG * off
+
+        near = [c for c in cands if c.lateral <= cands[0].lateral + HEADING_TIE_M]
+        return min(near, key=cost)
+
+    # -- routing -----------------------------------------------------------
+    def drive(self, origin: LatLng, destination: LatLng, heading: Optional[float] = None) -> Optional[Route]:
+        if heading is not None:
+            a = self.snap(origin, heading=heading)
+            return None if a is None else self.route_from(a, destination, heading=heading)
+        # No heading (going live): at a junction or between close roads the nearest one is a coin toss,
+        # and a one-way slip road would send the route round the block. Keep the fastest of the close ones.
+        cands = self.snap_candidates(origin)
+        if not cands:
+            return None
+        tied = [c for c in cands if c.lateral <= cands[0].lateral + ORIGIN_TIE_M][:MAX_TIED_SNAPS]
+        found = self._best_route(tied, destination)
+        return found[1] if found else None
+
+    def route_from(self, a: RoadSnap, destination: LatLng, heading: Optional[float] = None) -> Optional[Route]:
+        """Fastest route from an exact road position (e.g. a chosen carriageway) to a destination.
+        With a travel heading on a two-way road, turning round costs U_TURN_PENALTY_S."""
+        found = self._best_route([a], destination, heading)
+        return found[1] if found else None
+
+    def destination_snaps(self, destination: LatLng) -> List[RoadSnap]:
+        """Where a trip to `destination` ends: the nearest road, preferring a surface road over a nearby
+        flyover/underpass, plus any road tied with it (a destination exactly on a junction)."""
+        cands = self.snap_candidates(destination)
+        if not cands:
+            return []
+        b = cands[0]
+        if not b.road.pickup_ok:
+            surface = [c for c in cands if c.road.pickup_ok and c.lateral <= b.lateral + DEST_SURFACE_TIE_M]
+            if surface:
+                b = surface[0]
+                cands = [c for c in cands if c.road.pickup_ok]
+        return [b] + [c for c in cands if c is not b and c.lateral <= b.lateral + DEST_TIE_M][:MAX_TIED_SNAPS - 1]
+
+    def _best_route(self, origins: List[RoadSnap], destination: LatLng,
+                    heading: Optional[float] = None) -> Optional[Tuple[float, Route]]:
+        dests = self.destination_snaps(destination)
+        search = _Search(targets={n for b in dests for n in (b.road.start, b.road.end) if n is not None})
+        best: Optional[Tuple[float, List[Leg]]] = None
+        for a in origins:
+            penalty = self._uturn_penalties(a, heading)
+            for b in dests:
+                found = self._legs_between(a, b, penalty, search)
+                if found and (best is None or found[0] < best[0]):
+                    best = found
+        if best is None:
+            return None
+        route = _route_from_legs(best[1])
+        return None if route is None else (best[0], route)
+
+    @staticmethod
+    def _uturn_penalties(a: RoadSnap, heading: Optional[float]) -> Dict[float, float]:
+        """Extra seconds for leaving towards each end of a two-way road (key: s of that end)."""
+        if heading is None or a.road.oneway:
+            return {}
+        forward = angle_diff_deg(a.road.polyline.bearing_at(a.s), heading) < 90
+        return {0.0: U_TURN_PENALTY_S} if forward else {a.road.polyline.length: U_TURN_PENALTY_S}
+
+    def _legs_between(self, a: RoadSnap, b: RoadSnap, penalty: Dict[float, float],
+                      search: Optional["_Search"] = None) -> Optional[Tuple[float, List[Leg]]]:
+        best: Optional[Tuple[float, List[Leg]]] = None
         if a.road.id == b.road.id:
             if abs(a.s - b.s) < 1.0:
                 return None
-            return _route_from_legs([(a.road, a.s, b.s)])
-        legs = self._network_legs(a, b)
-        return _route_from_legs(legs) if legs else None
+            if not a.road.oneway or b.s > a.s:
+                secs = abs(b.s - a.s) / a.road.speed_mps
+                secs += penalty.get(0.0 if b.s < a.s else a.road.polyline.length, 0.0)
+                best = (secs, [(a.road, a.s, b.s)])
+            # Behind us on a one-way road: go round the block.
+        found = self._network_search(a, b, penalty, search)
+        if found and (best is None or found[0] < best[0]):
+            best = found
+        return best
 
     def walk_seconds(self, origin: LatLng, destination: LatLng) -> float:
         return haversine_m(origin, destination) * WALK_DETOUR_FACTOR / WALK_SPEED_MPS
@@ -140,28 +273,59 @@ class CorridorRouter:
         found = [(p, haversine_m(point, p.point)) for p in self.points]
         return sorted([x for x in found if x[1] <= radius_m], key=lambda x: x[1])
 
-    # -- network search ----------------------------------------------------
-    def _network_legs(self, a: RoadSnap, b: RoadSnap) -> Optional[List[Leg]]:
-        """Fastest path between snaps on different roads, through junction nodes."""
-        graph: Dict[str, List[Tuple[str, Road]]] = {}
+    def nearest_junction(self, point: LatLng) -> Optional[LatLng]:
+        """The network's road end nearest to a point (stand-in for a destination off the network)."""
+        best: Optional[Tuple[float, LatLng]] = None
         for road in self.roads:
-            if road.start and road.end:
-                graph.setdefault(road.start, []).append((road.end, road))
-                graph.setdefault(road.end, []).append((road.start, road))
+            for end in (road.polyline.coords[0], road.polyline.coords[-1]):
+                d = haversine_m(point, end)
+                if best is None or d < best[0]:
+                    best = (d, end)
+        return best[1] if best else None
 
-        def exits(snap: RoadSnap, leaving: bool):
-            """(node, seconds, leg) for reaching/leaving a snap via either end of its road."""
+    # -- network search ----------------------------------------------------
+    def _adjacency(self) -> Dict[str, List[Tuple[str, Road, bool]]]:
+        if self._graph is None:
+            graph: Dict[str, List[Tuple[str, Road, bool]]] = {}
+            for road in self.roads:
+                if road.start and road.end and road.start != road.end:
+                    graph.setdefault(road.start, []).append((road.end, road, True))
+                    if not road.oneway:
+                        graph.setdefault(road.end, []).append((road.start, road, False))
+            self._graph = graph
+        return self._graph
+
+    def _network_legs(self, a: RoadSnap, b: RoadSnap) -> Optional[List[Leg]]:
+        found = self._network_search(a, b, {})
+        return found[1] if found else None
+
+    def _network_search(self, a: RoadSnap, b: RoadSnap, penalty: Dict[float, float],
+                        search: Optional["_Search"] = None) -> Optional[Tuple[float, List[Leg]]]:
+        """Fastest path from snap a to snap b through junction nodes, respecting one-way roads."""
+        graph = self._adjacency()
+
+        def ends(snap: RoadSnap, leaving: bool):
+            """(node, seconds, leg) for leaving a snap towards / arriving at a snap from a road end."""
             r, length = snap.road, snap.road.polyline.length
             for node, s_node in ((r.start, 0.0), (r.end, length)):
                 if node is None:
                     continue
-                secs = abs(snap.s - s_node) / r.speed_mps
+                against = (leaving and s_node == 0.0) or (not leaving and s_node == length)
+                if r.oneway and against and abs(snap.s - s_node) > NODE_TOLERANCE_M:
+                    continue  # one-way: leave only via its end, arrive only from its start
+                secs = abs(snap.s - s_node) / r.speed_mps + (penalty.get(s_node, 0.0) if leaving else 0.0)
                 yield node, secs, ((r, snap.s, s_node) if leaving else (r, s_node, snap.s))
 
+        arrivals = list(ends(b, leaving=False))
+        targets = {node for node, _, _ in arrivals}
+        if search is None:
+            search = _Search(targets=targets)
         best: Optional[Tuple[float, List[Leg]]] = None
-        for start_node, t0, first in exits(a, leaving=True):
-            dist, prev = self._dijkstra(graph, start_node)
-            for end_node, t1, last in exits(b, leaving=False):
+        for start_node, t0, first in ends(a, leaving=True):
+            if start_node not in search.trees:  # roads tied at a junction share their start nodes
+                search.trees[start_node] = self._dijkstra(graph, start_node, search.targets | targets)
+            dist, prev = search.trees[start_node]
+            for end_node, t1, last in arrivals:
                 if end_node not in dist:
                     continue
                 total = t0 + dist[end_node] + t1
@@ -169,28 +333,37 @@ class CorridorRouter:
                     middle: List[Leg] = []
                     node = end_node
                     while node != start_node:
-                        from_node, road = prev[node]
+                        from_node, road, forward = prev[node]
                         length = road.polyline.length
-                        middle.append((road, 0.0, length) if road.start == from_node else (road, length, 0.0))
+                        middle.append((road, 0.0, length) if forward else (road, length, 0.0))
                         node = from_node
                     best = (total, [first] + middle[::-1] + [last])
-        return best[1] if best else None
+        return best
 
     @staticmethod
-    def _dijkstra(graph, source: str):
+    def _dijkstra(graph, source: str, targets: set):
         dist: Dict[str, float] = {source: 0.0}
-        prev: Dict[str, Tuple[str, Road]] = {}
+        prev: Dict[str, Tuple[str, Road, bool]] = {}
         pq = [(0.0, source)]
-        while pq:
+        remaining = set(targets)
+        while pq and remaining:
             d, u = heapq.heappop(pq)
             if d > dist[u]:
                 continue
-            for v, road in graph.get(u, []):
+            remaining.discard(u)
+            for v, road, forward in graph.get(u, []):
                 nd = d + road.polyline.length / road.speed_mps
                 if nd < dist.get(v, math.inf):
-                    dist[v], prev[v] = nd, (u, road)
+                    dist[v], prev[v] = nd, (u, road, forward)
                     heapq.heappush(pq, (nd, v))
         return dist, prev
+
+
+@dataclass
+class _Search:
+    """Shortest-path trees shared by the candidate snaps of one routing request."""
+    targets: set
+    trees: Dict[str, Tuple[Dict[str, float], Dict[str, Tuple[str, Road, bool]]]] = field(default_factory=dict)
 
 
 def _route_from_legs(legs: List[Leg]) -> Optional[Route]:
@@ -212,13 +385,16 @@ def _route_from_legs(legs: List[Leg]) -> Optional[Route]:
     if len(durations) != len(poly.coords):  # defensive; Route.from_doc does the same
         total = durations[-1]
         durations = [total * (s / poly.length) for s in poly.cum]
-    road_ids = [leg[0].id for leg in legs if abs(leg[2] - leg[1]) >= 0.5]
-    return Route(polyline=poly, durations=durations, road_id="+".join(dict.fromkeys(road_ids)))
+    labels = list(dict.fromkeys(leg[0].group or leg[0].id for leg in legs if abs(leg[2] - leg[1]) >= 0.5))
+    if len(labels) > MAX_ROUTE_LABELS:
+        labels = labels[:MAX_ROUTE_LABELS - 1] + ["…"]
+    return Route(polyline=poly, durations=durations, road_id="+".join(labels))
 
 
 def corridor_from_points(road_id: str, name: str, coords: Sequence[LatLng], speed_kmh: float,
-                         start: Optional[str] = None, end: Optional[str] = None) -> Road:
-    return Road(id=road_id, name=name, polyline=Polyline(coords), speed_mps=speed_kmh / 3.6, start=start, end=end)
+                         start: Optional[str] = None, end: Optional[str] = None, **extra) -> Road:
+    return Road(id=road_id, name=name, polyline=Polyline(coords), speed_mps=speed_kmh / 3.6, start=start, end=end,
+                **extra)
 
 
 # ---------------------------------------------------------------- active provider

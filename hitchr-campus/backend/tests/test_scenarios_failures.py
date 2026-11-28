@@ -109,8 +109,9 @@ async def test_s5_pilot_takes_bypass_past_rider_offer_closed(sim):
         sim.clock.advance(3)
         await pilot.send_fix(35, position=off_road(s, 250))
         await matcher.tick()
-    for s in (RIDER_AT + 200, RIDER_AT + 400):
-        sim.clock.advance(3)
+    # Rejoin at a realistic pace (~35 km/h): progress can't jump further than the pilot could drive.
+    for s, dt in ((RIDER_AT + 200, 40), (RIDER_AT + 400, 20)):
+        sim.clock.advance(dt)
         await pilot.send_fix(35, position=ROAD.point_at(s))
         await matcher.tick()
     offer = (await sim.intercepts(pilot_session_id=pilot.session_id))[0]
@@ -205,6 +206,25 @@ async def test_s8b_two_pilots_accept_same_rider_simultaneously(sim):
 
 async def _both_stopped(a, b):
     return a.mode == "stopped" and b.mode == "stopped"
+
+
+async def test_s8c_offer_lift_to_rider_already_offered_accepts_that_offer(sim):
+    """'Offer lift' on the rider the pilot is already being asked about must not decline that offer."""
+    rider = await sim.rider("Riya", at_m=RIDER_AT)
+    pilot = await sim.pilot("Arjun", at_m=RIDER_AT - 1000)
+    await sim.step()
+    offer = await pilot.open_offer()
+    assert offer and offer["wait_id"] == rider.wait_id
+    pilot.stop_at(RIDER_AT - 300)
+    await sim.run(400, until=lambda: stopped(pilot))
+    await sim.run(6)
+    r = await pilot.post(f"/pilot/sessions/{pilot.session_id}/offer", {"wait_id": rider.wait_id})
+    assert r.status_code == 200, r.text
+    ride = r.json()
+    it = await db.intercepts.find_one({"id": offer["id"]})
+    assert it["state"] == "confirmed" and it["ride_id"] == ride["id"]
+    assert await db.intercepts.count_documents({"wait_id": rider.wait_id, "pilot_session_id": pilot.session_id}) == 1
+    assert (await rider.wait())["state"] == "matched"
 
 
 # ---------------------------------------------------------------- S9 blocks

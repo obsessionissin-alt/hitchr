@@ -14,7 +14,7 @@ from fastapi import HTTPException
 
 from app.clock import now
 from app.db import db
-from app.engine.geo import haversine_m
+from app.engine.geo import bearing_deg, haversine_m
 from app.engine.matching import FRESH_FIX_S, PilotView
 from app.engine.routing import Route, get_routing_provider
 from app.events import record_event
@@ -30,6 +30,18 @@ STOPPED_SPEED_MPS = 8 / 3.6
 STOPPED_HOLD_S = 3
 SPEED_EWMA_ALPHA = 0.4
 BACKTRACK_WINDOW_M = 100
+# Progress can't jump further ahead than the pilot could have driven: directed routes loop round the
+# block and pass within metres of earlier points, and GPS noise must not teleport progress onto them.
+FORWARD_WINDOW_MIN_M = 150
+FORWARD_SPEED_CAP_MPS = 20.0
+FORWARD_WINDOW_SLACK = 1.5
+ROUTE_START_WINDOW_M = 50  # a fresh route starts at the pilot's snapped position
+HEADING_MIN_MOVE_M = 10  # movement needed between fixes to trust the travel heading
+
+
+def forward_window_m(speed_mps: Optional[float], dt_s: float) -> float:
+    return max(FORWARD_WINDOW_MIN_M, max(speed_mps or 0.0, FORWARD_SPEED_CAP_MPS) * max(dt_s, 0.0)
+               * FORWARD_WINDOW_SLACK)
 
 
 def fix_age_s(session: Dict[str, Any]) -> float:
@@ -80,7 +92,7 @@ async def start_session(user: Dict[str, Any], location: Dict, destination: Dict,
         raise HTTPException(status_code=422, detail="No drivable route to that destination on supported roads yet")
 
     t = now()
-    start = route.polyline.project(origin)
+    start = route.polyline.project(origin, s_max=ROUTE_START_WINDOW_M)
     session = {
         "id": str(ObjectId()),
         "user_id": uid,
@@ -154,17 +166,23 @@ async def apply_fixes(session_id: str, user_id: str, fixes: List[Dict[str, Any]]
             speed = observed if speed is None else SPEED_EWMA_ALPHA * observed + (1 - SPEED_EWMA_ALPHA) * speed
             stopped_since = (stopped_since or t) if observed < STOPPED_SPEED_MPS else None
 
-        pr = route.polyline.project(pos, s_min=max(0.0, progress - BACKTRACK_WINDOW_M))
+        good_at = session.get("last_good_fix_at") or prev_at  # weak-GPS fixes don't move the pilot
+        dt = (t - good_at).total_seconds() if good_at else 0.0
+        pr = route.polyline.project(pos, s_min=max(0.0, progress - BACKTRACK_WINDOW_M),
+                                    s_max=progress + forward_window_m(speed, dt))
         if pr.lateral <= OFF_ROUTE_M:
             progress = max(progress, pr.s)  # monotonic: GPS jitter never "un-passes" a point
             off_route = 0
         else:
             off_route += 1
             if off_route >= OFF_ROUTE_FIXES_TO_REROUTE:
-                new_route = get_routing_provider().drive(pos, c.latlng(session["destination"]))
+                # Travel heading picks the right carriageway on divided roads (GPS may sit nearer the other one).
+                heading = (bearing_deg(c.latlng(prev), pos)
+                           if prev and haversine_m(c.latlng(prev), pos) >= HEADING_MIN_MOVE_M else None)
+                new_route = get_routing_provider().drive(pos, c.latlng(session["destination"]), heading=heading)
                 if new_route is not None:
                     route = new_route
-                    progress = new_route.polyline.project(pos).s
+                    progress = new_route.polyline.project(pos, s_max=ROUTE_START_WINDOW_M).s
                     update["route"] = new_route.to_doc()
                     update["route_version"] = session.get("route_version", 1) + 1
                     off_route = 0
@@ -172,6 +190,7 @@ async def apply_fixes(session_id: str, user_id: str, fixes: List[Dict[str, Any]]
                                        entity_id=session_id, data={"route_version": update["route_version"]})
         update.update({
             "last_fix": c.point_doc(pos, acc=fixes[-1].get("acc")),
+            "last_good_fix_at": t,
             "progress_m": progress,
             "speed_mps": speed,
             "stopped_since": stopped_since,

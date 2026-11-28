@@ -8,6 +8,7 @@ Mounted routers:
     /api/health, /api/            always
     /api/live/*, legacy campus    only when settings.enable_legacy_api (unauthenticated, frozen)
     /api/debug/*, reset, seed     only when settings.enable_dev_endpoints (never in prod)
+    /field                        field-test web client, only when settings.enable_field_client (never in prod)
 """
 import asyncio
 import contextlib
@@ -24,6 +25,7 @@ from app.clock import SystemClock, set_clock
 from app.config import Settings, load_settings, set_settings
 from app.db import db
 from app.events import ensure_event_indexes
+from app.field.router import router as field_router
 from app.interception import api as interception_api
 from app.interception import matcher
 from app.legacy import campus as legacy_campus
@@ -83,8 +85,9 @@ def create_app(settings: Settings | None = None, clock=None) -> FastAPI:
         await _ensure_indexes()
         sweeper = asyncio.create_task(_sweeper_loop()) if settings.start_background_tasks else None
         logger.info(
-            "Hitchr API up (env=%s, legacy=%s, dev_endpoints=%s)",
+            "Hitchr API up (env=%s, legacy=%s, dev_endpoints=%s, field_client=%s, field_key=%s)",
             settings.env, settings.enable_legacy_api, settings.enable_dev_endpoints,
+            settings.enable_field_client, "set" if settings.field_access_key else "unset",
         )
         try:
             yield
@@ -126,6 +129,8 @@ def create_app(settings: Settings | None = None, clock=None) -> FastAPI:
 
     app.include_router(api)
     app.include_router(ws_router)
+    if settings.enable_field_client:
+        app.include_router(field_router)
 
     app.add_middleware(
         CORSMiddleware,

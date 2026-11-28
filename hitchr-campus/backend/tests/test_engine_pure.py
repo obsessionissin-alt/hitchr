@@ -1,11 +1,11 @@
 """Pure engine tests: geometry, routing on the UPES network, pair evaluation. No database."""
 import pytest
 
-from app.engine.corridors import BIDHOLI, KANDOLI, KANDOLI_CHOWK, PONDHA, default_corridor_router, upes_through_road
+from app.engine.corridors import BIDHOLI, KANDOLI, KANDOLI_CHOWK, PONDHA, upes_router, upes_through_road
 from app.engine.geo import Polyline, angle_diff_deg, bearing_deg, haversine_m
 from app.engine.matching import PilotView, WaitView, evaluate, locate_pickup, p_reach
 
-ROUTER = default_corridor_router()
+ROUTER = upes_router()  # UPES-only: these tests check its exact shape
 ROAD = upes_through_road()  # Pondha → Kandoli Chowk → Bidholi
 
 

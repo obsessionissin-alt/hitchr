@@ -241,3 +241,11 @@ cd hitchr-campus/backend
 - Engine bug found on the real road and fixed: a pickup just under 80 m ahead could be counted as "ahead" (projection clamped to the window edge).
 - Verified: 109 tests pass (twice), including new junction scenarios (campus to campus through the Chowk, Chowk pickups from both arms, Pondha-bound pilot carrying a Kandoli rider to the Chowk).
 - Next: M3 app screens on `/api/v1`, then the UPES field test.
+
+### 2026-11-28: Gurugram Sector 43 network + browser field-test client
+- Second field site for a quick two-person test: Gurugram, Sector 43 and around (Golf Course Road, Sushant Lok, Sectors 42–44). A real directed city grid from OpenStreetMap: one-way carriageways, flyovers, underpasses. Built by `backend/scripts/build_area_network.py` into `backend/app/engine/data/gurugram-sector43.json`; notes and test plan in `docs/field_sites/GURUGRAM_SECTOR43.md`. Routes agree with Mappls within 1.5%.
+- Router: directed graph with one-way roads, heading-aware snapping, pickup-safe roads; riders are moved to the carriageway whose traffic goes their way ("other side of the road").
+- An adversarial review of the router found 12 defects, all fixed with regression tests. The serious ones: GPS noise could jump pilot progress onto the return pass of a looping route (falsely closing offers and cancelling rides); the bbox cut dropped Golf Course Road's main carriageway; riders could be placed on underpass lanes; going live at a junction could loop round the block.
+- Browser field client at `/field` (Leaflet, Android Chrome) drives the v1 API, so the field test doesn't wait for M3. `backend/scripts/field_test.ps1` runs MongoDB + the API (dev OTP behind an access key, legacy/dev endpoints and Firebase login off, 2-day logins, its own JWT secret) + a Cloudflare quick tunnel. Runbook: `docs/field_tests/RUNBOOK.md`. Three reviews (API contract, field robustness, security) found 27 issues; all fixed.
+- Verified: 144 tests pass; HTTP smoke test through the launcher at the Sector 42/43 spot (login with key, places, plan, wait, go live, rider sees the pilot with an ETA).
+- Next: two-person test on Golf Course Road (2026-11-29), then UPES.

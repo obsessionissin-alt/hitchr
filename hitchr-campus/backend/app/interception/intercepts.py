@@ -258,6 +258,17 @@ async def pilot_offer(session_id: str, pilot_user: Dict[str, Any], wait_id: str)
         raise c.Conflict("not_waiting", "That rider isn't waiting any more")
     if frozenset((session["user_id"], wait["user_id"])) in await c.blocked_pairs([pilot_user["id"]]):
         raise c.Conflict("unavailable", "That rider is not available")
+    # Already being asked about this very rider: offering a lift is just accepting that offer.
+    # (Declining it first would burn the pair: a declined pair is never asked again.)
+    open_offer = await db[c.INTERCEPTS].find_one(
+        {"wait_id": wait_id, "pilot_session_id": session_id, "state": "offered"}, {"_id": 0})
+    if open_offer:
+        return await accept(open_offer["id"], pilot_user["id"])
+    # A pair already used up (declined / timed out / passed) can't be asked again: refuse before
+    # touching the pilot's current prompt, so a doomed tap doesn't cost them that other offer.
+    if await db[c.INTERCEPTS].find_one({"wait_id": wait_id, "pilot_session_id": session_id,
+                                        "state": {"$in": list(NO_REASK_STATES)}}):
+        raise c.Conflict("already_asked", "You were already matched with this rider once")
 
     cand = evaluate(pilot_view(session, pilot_user), wait_view(wait))
     route = Route.from_doc(session["route"])

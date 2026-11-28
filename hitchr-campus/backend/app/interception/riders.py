@@ -12,14 +12,14 @@ Known places (gates, chowks, hostels) label that pickup and are offered as alter
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from bson import ObjectId
 from fastapi import HTTPException
 
 from app.clock import now
 from app.db import db
-from app.engine.geo import haversine_m
+from app.engine.geo import angle_diff_deg, haversine_m
 from app.engine.matching import WaitView, evaluate
 from app.engine.routing import get_routing_provider
 from app.events import record_event
@@ -32,6 +32,15 @@ MAX_WALK_S = 15 * 60
 NEAR_NAMED_POINT_M = 80  # "near Royal Stay hostel" label for the where-you-are pickup
 NAMED_OPTION_RADIUS_M = 400  # known places offered as alternative pickups (~5 min walk)
 MAX_NAMED_OPTIONS = 2
+CARRIAGEWAY_RADIUS_M = 60  # roads this close count as "this spot" (both sides of a divided road)
+MAX_SIDE_CANDIDATES = 8  # carriageways considered (one per street and direction)
+OTHER_SIDE_M = 6  # chosen road this much further than the nearest one: tell the rider to cross
+OPPOSITE_CARRIAGEWAY_DEG = 150  # ...but only if it's the opposite carriageway (one-way, anti-parallel)
+WHERE_YOU_ARE_M = 30  # pickup further than this from the rider: say how far to walk
+MAX_PICKUP_NAME = 120  # PickupPoint.name max_length in the API
+DUPLICATE_OPTION_M = 80  # named options this close to an offered pickup are the same place
+QUIET_ROAD_MPS = 18 / 3.6  # residential lanes and slower: pilots rarely pass there
+QUIET_ROAD_PENALTY_S = 90
 
 
 def wait_view(wait: Dict[str, Any]) -> WaitView:
@@ -46,29 +55,110 @@ def wait_view(wait: Dict[str, Any]) -> WaitView:
     )
 
 
-def travel_bearing(provider, snap, dest) -> float:
-    """Direction a rider at `snap` must travel to reach `dest`.
+def _road_direction(snap) -> float:
+    return snap.road.polyline.bearing_at(snap.s)
 
-    Uses the network route when there is one (correct at junctions: from Kandoli Chowk, Bidholi
-    and Pondha are different arms). Falls back to "which way along this road gets closer" for
-    destinations off the network.
+
+def _side_candidates(cands):
+    """One candidate per carriageway: bucket by street and travel direction, keep the nearest of each.
+
+    A divided road is split at every junction, and lanes run alongside, so the nearest few roads are
+    often consecutive pieces of the same carriageway. Cutting by distance alone would drop the
+    opposite carriageway, which is the one this exists to find."""
+    buckets: Dict[Any, Any] = {}
+    for cand in cands:  # nearest first
+        quadrant = int(((_road_direction(cand) + 45) % 360) // 90)
+        key = (cand.road.group or cand.road.name, quadrant if cand.road.oneway else ("two-way", quadrant % 2))
+        buckets.setdefault(key, cand)
+    return list(buckets.values())[:MAX_SIDE_CANDIDATES]
+
+
+def _is_other_side(nearest, chosen) -> bool:
+    """The chosen road is the opposite carriageway of a divided road (not just the next piece of road
+    or a side street), so the rider has to cross."""
+    if chosen.road.id == nearest.road.id or chosen.lateral - nearest.lateral <= OTHER_SIDE_M:
+        return False
+    return (nearest.road.oneway and chosen.road.oneway
+            and angle_diff_deg(_road_direction(nearest), _road_direction(chosen)) > OPPOSITE_CARRIAGEWAY_DEG)
+
+
+def _heuristic_pickup(provider, cands, dest, walk_from) -> Tuple[Any, float]:
+    """Destination off the network and unroutable: face whichever way along a road gets closer,
+    driving one-way roads forwards only."""
+    best = None
+    for cand in cands:
+        poly = cand.road.polyline
+        walk_m = haversine_m(walk_from, cand.point)
+        options = [(poly.point_at(cand.s + DIRECTION_PROBE_M), _road_direction(cand))]
+        if not cand.road.oneway:
+            options.append((poly.point_at(cand.s - DIRECTION_PROBE_M), (_road_direction(cand) + 180) % 360))
+        for probe, bearing in options:
+            score = haversine_m(probe, dest) + walk_m
+            if best is None or score < best[0]:
+                best = (score, cand, bearing)
+    return best[1], best[2]
+
+
+def best_pickup(provider, near, dest, walk_from) -> Optional[Tuple[Any, float, bool]]:
+    """Where around `near` to wait, and facing which way: (snap, bearing, other_side).
+
+    Every pickup-friendly road within CARRIAGEWAY_RADIUS_M counts as "this spot". On a divided road
+    those are the two carriageways, and only one carries traffic towards the destination, so pick
+    the fastest walk + drive. At a junction (Kandoli Chowk) the arms tie and the route decides the
+    direction. Quiet lanes are penalised: pilots pass on the main road. Bearing = the route's
+    initial direction. A destination off the network is routed to the network's nearest junction.
     """
-    poly = snap.road.polyline
-    route = provider.drive(snap.point, dest)
-    if route is not None and route.distance_m >= 20:
-        return route.polyline.bearing_at(min(5.0, route.distance_m / 2))
-    forward = haversine_m(poly.point_at(snap.s + DIRECTION_PROBE_M), dest)
-    backward = haversine_m(poly.point_at(snap.s - DIRECTION_PROBE_M), dest)
-    return poly.bearing_at(snap.s) if forward <= backward else (poly.bearing_at(snap.s) + 180) % 360
+    cands_fn = getattr(provider, "snap_candidates", None)
+    if cands_fn is not None:
+        cands = _side_candidates(cands_fn(near, CARRIAGEWAY_RADIUS_M, for_pickup=True)) \
+            or cands_fn(near, None, for_pickup=True)[:1]
+    else:
+        one = provider.snap(near)
+        cands = [one] if one is not None else []
+    if not cands:
+        return None
+    route_from = getattr(provider, "route_from", None)
+
+    def choose(target):
+        best = None
+        for cand in cands:
+            route = route_from(cand, target) if route_from else provider.drive(cand.point, target)
+            if route is None or route.distance_m < 20:
+                continue
+            cost = provider.walk_seconds(walk_from, cand.point) + route.duration_s
+            if cand.road.speed_mps < QUIET_ROAD_MPS:
+                cost += QUIET_ROAD_PENALTY_S
+            if best is None or cost < best[0]:
+                best = (cost, cand, route.polyline.bearing_at(min(5.0, route.distance_m / 2)))
+        return best
+
+    best = choose(dest)
+    if best is None:
+        nearest_junction = getattr(provider, "nearest_junction", None)
+        proxy = nearest_junction(dest) if nearest_junction else None
+        if proxy is not None and haversine_m(proxy, dest) > 1.0:
+            best = choose(proxy)
+    if best is None:
+        chosen, bearing = _heuristic_pickup(provider, cands, dest, walk_from)
+    else:
+        _, chosen, bearing = best
+    return chosen, bearing % 360, _is_other_side(cands[0], chosen)
+
+
+def _fit_name(name: str) -> str:
+    """Pickup names go back to the API as-is ("Wait here"), which caps them at MAX_PICKUP_NAME."""
+    return name if len(name) <= MAX_PICKUP_NAME else name[:MAX_PICKUP_NAME - 1].rstrip() + "…"
 
 
 def plan_pickups(location: Dict, destination: Dict) -> List[Dict[str, Any]]:
-    """Pickup options: first where the rider is (snapped to the road), then known places nearby."""
+    """Pickup options: first where the rider is (snapped to the right road/carriageway), then
+    known places nearby."""
     provider = get_routing_provider()
     here, dest = c.latlng(location), c.latlng(destination)
-    snap = provider.snap(here)
-    if snap is None:
+    picked = best_pickup(provider, here, dest, walk_from=here)
+    if picked is None:
         raise HTTPException(status_code=422, detail="You're not near a supported road yet")
+    snap, bearing, other_side = picked
     walk_s = provider.walk_seconds(here, snap.point)
     if walk_s > MAX_WALK_S:
         raise HTTPException(status_code=422, detail="The nearest pickup road is too far to walk")
@@ -76,23 +166,32 @@ def plan_pickups(location: Dict, destination: Dict) -> List[Dict[str, Any]]:
     points_near = getattr(provider, "points_near", None)
     named = points_near(snap.point, NEAR_NAMED_POINT_M) if points_near else []
     label = f"Near {named[0][0].name}" if named else snap.road.name
+    if other_side:
+        where = "other side of the road: traffic there goes your way"
+    elif haversine_m(here, snap.point) > WHERE_YOU_ARE_M:
+        where = f"walk about {round(haversine_m(here, snap.point), -1):.0f} m"
+    else:
+        where = "where you are"
     options = [{
-        "pickup": c.point_doc(snap.point, bearing=round(travel_bearing(provider, snap, dest), 1),
-                              road_id=snap.road.id, name=f"{label} (where you are)"),
+        "pickup": c.point_doc(snap.point, bearing=round(bearing, 1) % 360, road_id=snap.road.id, name=_fit_name(f"{label} ({where})")),
         "walk_s": round(walk_s),
         "kind": "on_road",
+        "other_side": other_side,
     }]
     for point, _ in (points_near(here, NAMED_OPTION_RADIUS_M) if points_near else []):
-        if haversine_m(point.point, snap.point) < NEAR_NAMED_POINT_M:
-            continue  # already where the rider is
-        psnap = provider.snap(point.point)
-        if psnap is None or haversine_m(point.point, dest) < NEAR_NAMED_POINT_M:
+        if haversine_m(point.point, snap.point) < NEAR_NAMED_POINT_M or haversine_m(point.point, dest) < NEAR_NAMED_POINT_M:
+            continue  # already where the rider is / it's the destination itself
+        p = best_pickup(provider, point.point, dest, walk_from=here)
+        if p is None:
             continue
+        psnap, pbearing, _ = p
+        if any(haversine_m(psnap.point, c.latlng(o["pickup"])) < DUPLICATE_OPTION_M for o in options):
+            continue  # same place mapped twice (a station and its bus stop), or the same pickup again
         options.append({
-            "pickup": c.point_doc(psnap.point, bearing=round(travel_bearing(provider, psnap, dest), 1),
-                                  road_id=psnap.road.id, name=point.name),
+            "pickup": c.point_doc(psnap.point, bearing=round(pbearing, 1) % 360, road_id=psnap.road.id, name=_fit_name(point.name)),
             "walk_s": round(provider.walk_seconds(here, psnap.point)),
             "kind": "named",
+            "other_side": False,
         })
         if len(options) >= 1 + MAX_NAMED_OPTIONS:
             break

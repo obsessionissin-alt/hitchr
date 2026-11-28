@@ -437,6 +437,21 @@ Campus to campus is 3.80 km on OSM. Mappls measures 3.90 km and about 7.5 min, w
 
 **Not in M2:** OSRM and the NCR extract (M2b), off-network destinations beyond "closest point on the route", walking paths (walk time is still straight line × 1.3).
 
+### 13B.1 Gurugram Sector 43 (2026-11-28): first city grid
+
+A small area (about 3.8 × 4.5 km) for a quick two-person test. An adversarial review of the router (12 confirmed defects) was fixed before the first field test; the regression tests are in `tests/test_gurugram_network.py`. Field-site notes are in `docs/field_sites/GURUGRAM_SECTOR43.md`.
+
+| Topic | As built | Why |
+|---|---|---|
+| Network | `scripts/build_area_network.py` turns OSM drivable ways (no service/private roads) into road segments split at junctions. It fetches 1.5 km beyond the box, keeps roads within 800 m of it, then keeps only the largest strongly connected part. Result: 5,879 segments covering 458 km. | City grids need a real graph. Cutting at the box edge dropped Golf Course Road's main carriageway, which turns round just north of the box. |
+| One-way roads | `Road.oneway`; Dijkstra runs on the directed graph. If the destination is behind you on a one-way road, the route goes round the block. A position within 2 m of a junction may use that junction whatever the road's direction. | Golf Course Road, Sector Road and the other main roads are divided one-way carriageways. Landmark routes agree with Mappls within 1.5%. |
+| Ties | With no heading (going live), every road within 8 m of the nearest is tried and the fastest route kept; a destination on a junction tries every road meeting there. Shortest-path trees are shared within one request. | At a junction the nearest road is a coin toss, and a one-way slip road would send the route round the block. |
+| Pickup safety | `Road.pickup_ok` is false on flyovers, underpasses, slip roads and motorways, recognised by OSM tags and by name, and spread along their unmarked approach ramps up to the first junction. Rider snapping skips them; destinations prefer a surface road within 30 m. | Nobody can stand on a flyover, and OSM tags only the deck or the covered part. |
+| Carriageway choice | Candidates within 60 m are bucketed by street and travel direction (nearest of each, up to 8), then the rider's pickup is the one with the lowest walk + drive time to their destination, with quiet lanes penalised. "Other side of the road" only when the chosen road is the opposite one-way carriageway. A destination off the network is routed to the network's nearest junction. | On a divided road only one side carries traffic towards their destination; consecutive pieces of the same carriageway must not crowd out the other side. |
+| Pilot heading and progress | The reroute snap uses the travel heading from the last two fixes, and on a two-way road turning round costs 45 s. Progress is bounded forwards by how far the pilot could have driven since the last good fix (at least 150 m), and a new route's progress starts within its first 50 m. | GPS can sit nearer the opposite carriageway, and directed routes loop back within metres of themselves: noise must not jump progress onto the return pass (that falsely closed offers and cancelled rides). |
+| Performance | Spatial grid index for snapping, cached adjacency; a route takes 10–140 ms, a rider plan 30–150 ms. | Plans try several candidates per request. |
+| One router | `default_corridor_router()` serves UPES and Gurugram together; node ids are namespaced per network. | One server for both field sites. |
+
 ## 14. Risks and things to verify before M1
 
 1. **Mappls Flutter SDK:** maturity on current Flutter/Android, auth/key model, free-tier quotas, whether its terms allow drawing OSRM/OSM-derived routes over its tiles and caching autosuggest results. If blocked, fall back to MapLibre + OSM tiles (the map abstraction already exists in `lib/map/`).

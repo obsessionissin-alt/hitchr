@@ -5,6 +5,7 @@ Two ways to prove a phone number, one identity:
   * POST /auth/otp/request|verify   dev OTP (code logged/returned; disabled unless OTP_PROVIDER=dev)
 Both end in sign_in_phone(), so the same number always maps to the same user.
 """
+import hmac
 from typing import Any, Dict, Optional
 
 from bson import ObjectId
@@ -25,6 +26,8 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 class OtpRequestBody(BaseModel):
     phone: str = Field(..., max_length=20)
+    # Required only when FIELD_ACCESS_KEY is set (field tests behind a public tunnel).
+    access_key: Optional[str] = Field(None, max_length=200)
 
 
 class OtpVerifyBody(BaseModel):
@@ -46,6 +49,16 @@ def _phone_or_400(raw: str) -> str:
 def _require_dev_otp() -> None:
     if get_settings().otp_provider != "dev":
         raise HTTPException(status_code=404, detail="Not found")
+
+
+def _require_field_access_key(given: Optional[str]) -> None:
+    """A public HTTPS tunnel exposes dev OTP codes; the shared key keeps strangers out."""
+    expected = get_settings().field_access_key
+    if not expected:
+        return
+    if not given or not hmac.compare_digest(given.strip().encode(), expected.encode()):
+        raise HTTPException(status_code=403,
+                            detail={"code": "access_key", "message": "Wrong or missing field access key"})
 
 
 async def sign_in_phone(phone: str, method: str, firebase_uid: Optional[str] = None) -> Dict[str, Any]:
@@ -88,6 +101,9 @@ async def sign_in_phone(phone: str, method: str, firebase_uid: Optional[str] = N
 
 @router.post("/firebase")
 async def firebase_login(body: FirebaseLoginBody):
+    if get_settings().field_access_key:
+        # Field-test mode (public tunnel): the access-key-gated dev OTP is the only way in.
+        raise HTTPException(status_code=404, detail="Not found")
     verifier = get_firebase_verifier()
     if verifier is None:
         raise HTTPException(status_code=503, detail="Firebase login is not configured")
@@ -105,6 +121,7 @@ async def firebase_login(body: FirebaseLoginBody):
 @router.post("/otp/request")
 async def otp_request(body: OtpRequestBody):
     _require_dev_otp()
+    _require_field_access_key(body.access_key)
     phone = _phone_or_400(body.phone)
     try:
         dev_code: Optional[str] = await request_otp(phone)

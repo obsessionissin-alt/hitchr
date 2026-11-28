@@ -1,0 +1,207 @@
+<#
+.SYNOPSIS
+  Run the Hitchr backend for a two-phone field test and expose it over HTTPS (Cloudflare quick tunnel).
+
+.DESCRIPTION
+  1. Starts MongoDB on 127.0.0.1:27018 if nothing is listening there.
+  2. Starts the API (uvicorn) on 127.0.0.1:<Port> with dev OTP, the field client (/field) and the access key.
+  3. If cloudflared.exe is present, opens a public https URL. Open <url>/field on both phones in Chrome.
+  Ctrl+C stops everything this script started.
+
+  Process environment variables override backend/.env (python-dotenv runs with override=False).
+  Because the tunnel is public, the legacy (unauthenticated) and dev endpoints and Firebase login are switched
+  off, logins last 2 days, and a random JWT secret kept outside the repo (~/.hitchr-dev/field_jwt_secret.txt)
+  is used instead of the public dev one.
+
+  The access key lets its holder sign in as any phone number; share it only with the testers.
+  Without -AccessKey a random key is generated and printed. -RotateSecret replaces the JWT secret, which signs
+  out every existing session (use it if a phone or the key reached the wrong person).
+
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File scripts\field_test.ps1
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File scripts\field_test.ps1 -AccessKey "pick-a-long-key" -RotateSecret
+#>
+param(
+    [string]$AccessKey = "",
+    [int]$Port = 8001,
+    [string]$DbName = "hitchr_field",
+    [switch]$RotateSecret,  # new JWT secret: every existing login stops working
+    [switch]$NoTunnel      # local dry run: no public URL
+)
+
+$ErrorActionPreference = "Stop"
+$Backend = Split-Path -Parent $PSScriptRoot
+$Python = Join-Path $Backend ".venv\Scripts\python.exe"
+$DevHome = Join-Path $env:USERPROFILE ".hitchr-dev"
+$Mongod = Join-Path $DevHome "mongodb-win32-x86_64-windows-7.0.14\bin\mongod.exe"
+$MongoData = Join-Path $DevHome "data"
+$Cloudflared = Join-Path $DevHome "cloudflared.exe"
+$MongoPort = 27018
+
+function Test-Port([int]$p) {
+    $c = New-Object System.Net.Sockets.TcpClient
+    try {
+        $ar = $c.BeginConnect("127.0.0.1", $p, $null, $null)
+        if ($ar.AsyncWaitHandle.WaitOne(500)) { $c.EndConnect($ar); return $true }
+        return $false
+    } catch { return $false } finally { $c.Close() }
+}
+
+function Wait-Until([scriptblock]$cond, [int]$seconds, [string]$what) {
+    $deadline = (Get-Date).AddSeconds($seconds)
+    while ((Get-Date) -lt $deadline) {
+        if (& $cond) { return }
+        Start-Sleep -Milliseconds 500
+    }
+    throw "Timed out after $seconds s waiting for $what"
+}
+
+function New-RandomText([int]$length, [string]$alphabet) {
+    # Rejection sampling over crypto-random bytes (no modulo bias).
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    $limit = 256 - (256 % $alphabet.Length)
+    $buf = New-Object byte[] 1
+    $out = New-Object System.Text.StringBuilder
+    while ($out.Length -lt $length) {
+        $rng.GetBytes($buf)
+        if ($buf[0] -lt $limit) { [void]$out.Append($alphabet[$buf[0] % $alphabet.Length]) }
+    }
+    return $out.ToString()
+}
+
+$MinKeyLength = 12
+$AccessKey = $AccessKey.Trim()
+$generatedKey = $false
+if (-not $AccessKey) {
+    # Lowercase letters and digits without look-alikes (no i, l, o, 0, 1): easy to type on a phone.
+    $AccessKey = New-RandomText 16 "abcdefghjkmnpqrstuvwxyz23456789"
+    $generatedKey = $true
+} elseif ($AccessKey.Length -lt $MinKeyLength) {
+    throw "The access key must be at least $MinKeyLength characters (it lets its holder sign in as any phone number). Leave out -AccessKey to get a random one."
+}
+if (-not (Test-Path $Python)) { throw "Python venv not found at $Python (see backend/README.md Setup)" }
+if (Test-Port $Port) { throw "Port $Port is already in use. Stop the other server or pass -Port 8002." }
+
+$started = @()
+$cf = $null
+$publicUrl = $null
+$envNames = "ENV", "OTP_PROVIDER", "ENABLE_FIELD_CLIENT", "FIELD_ACCESS_KEY", "MONGO_URL", "DB_NAME",
+            "ENABLE_DEV_ENDPOINTS", "ENABLE_LEGACY_API", "JWT_SECRET", "JWT_TTL_DAYS", "FIREBASE_PROJECT_ID"
+$savedEnv = @{}
+foreach ($n in $envNames) { $savedEnv[$n] = [Environment]::GetEnvironmentVariable($n, "Process") }
+
+try {
+    # ---------------------------------------------------------------- MongoDB
+    if (Test-Port $MongoPort) {
+        Write-Host "MongoDB already listening on $MongoPort."
+    } else {
+        if (-not (Test-Path $Mongod)) { throw "mongod not found at $Mongod" }
+        New-Item -ItemType Directory -Force $MongoData | Out-Null
+        Write-Host "Starting MongoDB on $MongoPort ..."
+        $mongoLog = Join-Path $DevHome "mongod-field.log"
+        $p = Start-Process -FilePath $Mongod -PassThru -WindowStyle Hidden -ArgumentList @(
+            "--dbpath", "`"$MongoData`"", "--port", "$MongoPort", "--bind_ip", "127.0.0.1", "--logpath", "`"$mongoLog`"")
+        $started += $p
+        Wait-Until { Test-Port $MongoPort } 30 "MongoDB"
+        Write-Host "MongoDB up (pid $($p.Id))."
+    }
+
+    # ---------------------------------------------------------------- API
+    $secretFile = Join-Path $DevHome "field_jwt_secret.txt"
+    if ($RotateSecret -or -not (Test-Path $secretFile)) {
+        if ($RotateSecret) { Write-Host "Rotating the JWT secret: every existing login is signed out." }
+        New-Item -ItemType Directory -Force $DevHome | Out-Null
+        $bytes = New-Object byte[] 48
+        [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+        [IO.File]::WriteAllText($secretFile, [Convert]::ToBase64String($bytes))
+    }
+    $env:JWT_SECRET = ([IO.File]::ReadAllText($secretFile)).Trim()
+    $env:JWT_TTL_DAYS = "2"
+    # Firebase login would bypass the access key (backend/.env may set FIREBASE_PROJECT_ID). The API also
+    # refuses /auth/firebase while FIELD_ACCESS_KEY is set. A single space, not "": in Windows PowerShell
+    # assigning "" deletes the variable and python-dotenv would then load the .env value; config strips it.
+    $env:FIREBASE_PROJECT_ID = " "
+    $env:ENV = "dev"
+    $env:OTP_PROVIDER = "dev"
+    $env:ENABLE_FIELD_CLIENT = "1"
+    $env:FIELD_ACCESS_KEY = $AccessKey
+    $env:MONGO_URL = "mongodb://127.0.0.1:$MongoPort"
+    $env:DB_NAME = $DbName
+    $env:ENABLE_DEV_ENDPOINTS = "0"
+    $env:ENABLE_LEGACY_API = "0"
+
+    Write-Host "Starting the API on http://127.0.0.1:$Port (database $DbName) ..."
+    $api = Start-Process -FilePath $Python -PassThru -NoNewWindow -WorkingDirectory $Backend -ArgumentList @(
+        "-m", "uvicorn", "server:app", "--host", "127.0.0.1", "--port", "$Port")
+    $started += $api
+    Wait-Until {
+        if ($api.HasExited) { throw "The API exited (code $($api.ExitCode)). See the messages above." }
+        try { (Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 "http://127.0.0.1:$Port/api/health").StatusCode -eq 200 } catch { $false }
+    } 60 "the API"
+    $field = Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 "http://127.0.0.1:$Port/field"
+    if ($field.StatusCode -ne 200) { throw "/field is not being served" }
+    Write-Host "API up. Local test page: http://127.0.0.1:$Port/field"
+
+    # ---------------------------------------------------------------- tunnel
+    if ($NoTunnel) {
+        Write-Host "-NoTunnel: skipping the public URL."
+    } elseif (Test-Path $Cloudflared) {
+        $cfLog = Join-Path $DevHome "cloudflared-field.log"
+        if (Test-Path $cfLog) { Remove-Item $cfLog -Force }
+        Write-Host "Opening the HTTPS tunnel ..."
+        $cf = Start-Process -FilePath $Cloudflared -PassThru -WindowStyle Hidden -RedirectStandardError $cfLog `
+            -ArgumentList @("tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:$Port")
+        $started += $cf
+        try {
+            Wait-Until {
+                if ($cf.HasExited) { throw "cloudflared exited (code $($cf.ExitCode)). Log: $cfLog" }
+                if (Test-Path $cfLog) {
+                    $m = Select-String -Path $cfLog -Pattern "https://[a-z0-9-]+\.trycloudflare\.com" -AllMatches |
+                        Select-Object -First 1
+                    if ($m) { $script:publicUrl = $m.Matches[0].Value; return $true }
+                }
+                $false
+            } 45 "the tunnel URL"
+        } catch { Write-Warning "$_" }
+        $publicUrl = $script:publicUrl
+    } else {
+        Write-Warning "cloudflared.exe not found at $Cloudflared - no public URL. Phones need HTTPS for GPS."
+    }
+
+    Write-Host ""
+    Write-Host "==============================================================="
+    if ($publicUrl) {
+        Write-Host "  Open this on BOTH phones in Chrome:"
+        Write-Host ""
+        Write-Host "      $publicUrl/field" -ForegroundColor Green
+        Write-Host ""
+        Write-Host "  (The URL changes every time this script starts.)"
+    } else {
+        Write-Host "  No public URL. Local page: http://127.0.0.1:$Port/field"
+    }
+    Write-Host ""
+    if ($generatedKey) {
+        Write-Host "  Access key (generated):  $AccessKey" -ForegroundColor Yellow
+    } else {
+        Write-Host "  Access key: the one you passed with -AccessKey"
+    }
+    Write-Host "  It lets its holder sign in as any phone number; share it only with the testers."
+    Write-Host "  Logins last 2 days. To sign everyone out: restart with -RotateSecret."
+    Write-Host "  Runbook: hitchr-campus/docs/field_tests/RUNBOOK.md"
+    Write-Host "  Press Ctrl+C to stop everything."
+    Write-Host "==============================================================="
+
+    while ($true) {
+        Start-Sleep -Seconds 2
+        if ($api.HasExited) { Write-Warning "The API stopped (code $($api.ExitCode))."; break }
+        if ($cf -and $cf.HasExited) { Write-Warning "The tunnel stopped. Restart this script for a new URL."; break }
+    }
+} finally {
+    Write-Host "Stopping ..."
+    [array]::Reverse($started)
+    foreach ($p in $started) {
+        try { if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction Stop; Write-Host "  stopped pid $($p.Id)" } } catch {}
+    }
+    foreach ($n in $envNames) { [Environment]::SetEnvironmentVariable($n, $savedEnv[$n], "Process") }
+}
