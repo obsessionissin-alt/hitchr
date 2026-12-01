@@ -8,6 +8,11 @@
   3. If cloudflared.exe is present, opens a public https URL. Open <url>/field on both phones in Chrome.
   Ctrl+C stops everything this script started.
 
+  The API writes its output to ~/.hitchr-dev/api-field.out.log and api-field.err.log (the previous run's are kept as *.prev.log),
+  not to this console: Windows pauses any process writing to a console while text is selected in it (QuickEdit),
+  which froze the API for minutes in a field test. QuickEdit is also switched off for this window while the
+  script runs, and the PC is kept awake (closing the lid can still put it to sleep).
+
   Process environment variables override backend/.env (python-dotenv runs with override=False).
   Because the tunnel is public, the legacy (unauthenticated) and dev endpoints and Firebase login are switched
   off, logins last 2 days, and a random JWT secret kept outside the repo (~/.hitchr-dev/field_jwt_secret.txt)
@@ -37,7 +42,23 @@ $DevHome = Join-Path $env:USERPROFILE ".hitchr-dev"
 $Mongod = Join-Path $DevHome "mongodb-win32-x86_64-windows-7.0.14\bin\mongod.exe"
 $MongoData = Join-Path $DevHome "data"
 $Cloudflared = Join-Path $DevHome "cloudflared.exe"
+$ApiOutLog = Join-Path $DevHome "api-field.out.log"  # uvicorn access log (stdout)
+$ApiErrLog = Join-Path $DevHome "api-field.err.log"  # uvicorn startup messages and errors (stderr)
 $MongoPort = 27018
+# Console mode flags (SetConsoleMode on the input handle): QuickEdit lets a mouse selection pause the console.
+$StdInputHandle = -10
+$EnableQuickEditMode = 0x40
+$EnableExtendedFlags = 0x80
+# SetThreadExecutionState flags (decimal: 0x80000000 does not fit an int in PowerShell 5.1).
+$EsContinuous = [uint32]2147483648
+$EsSystemRequired = [uint32]1
+
+Add-Type -Namespace HitchrField -Name Win32 -MemberDefinition @"
+[DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr GetStdHandle(int nStdHandle);
+[DllImport("kernel32.dll", SetLastError = true)] public static extern bool GetConsoleMode(IntPtr h, out uint mode);
+[DllImport("kernel32.dll", SetLastError = true)] public static extern bool SetConsoleMode(IntPtr h, uint mode);
+[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint esFlags);
+"@
 
 function Test-Port([int]$p) {
     $c = New-Object System.Net.Sockets.TcpClient
@@ -55,6 +76,13 @@ function Wait-Until([scriptblock]$cond, [int]$seconds, [string]$what) {
         Start-Sleep -Milliseconds 500
     }
     throw "Timed out after $seconds s waiting for $what"
+}
+
+function Write-LogTail([string]$path, [int]$lines = 30) {
+    if (-not (Test-Path $path)) { Write-Warning "No log at $path"; return }
+    Write-Host "---- last $lines lines of $path ----" -ForegroundColor Yellow
+    Get-Content -Path $path -Tail $lines | ForEach-Object { Write-Host "  $_" }
+    Write-Host "----"
 }
 
 function New-RandomText([int]$length, [string]$alphabet) {
@@ -87,11 +115,29 @@ $started = @()
 $cf = $null
 $publicUrl = $null
 $envNames = "ENV", "OTP_PROVIDER", "ENABLE_FIELD_CLIENT", "FIELD_ACCESS_KEY", "MONGO_URL", "DB_NAME",
-            "ENABLE_DEV_ENDPOINTS", "ENABLE_LEGACY_API", "JWT_SECRET", "JWT_TTL_DAYS", "FIREBASE_PROJECT_ID"
+            "ENABLE_DEV_ENDPOINTS", "ENABLE_LEGACY_API", "JWT_SECRET", "JWT_TTL_DAYS", "FIREBASE_PROJECT_ID",
+            "PYTHONUNBUFFERED"
 $savedEnv = @{}
 foreach ($n in $envNames) { $savedEnv[$n] = [Environment]::GetEnvironmentVariable($n, "Process") }
+$consoleIn = [IntPtr]::Zero
+$savedConsoleMode = $null
 
 try {
+    # ---------------------------------------------------------------- console and power
+    # QuickEdit off: a click in this window must not pause anything. Restored in finally.
+    try {
+        $consoleIn = [HitchrField.Win32]::GetStdHandle($StdInputHandle)
+        $mode = [uint32]0
+        if (-not [HitchrField.Win32]::GetConsoleMode($consoleIn, [ref]$mode)) { throw "no console input (GetConsoleMode failed)" }
+        $newMode = ($mode -band (-bnot $EnableQuickEditMode)) -bor $EnableExtendedFlags
+        if (-not [HitchrField.Win32]::SetConsoleMode($consoleIn, [uint32]$newMode)) { throw "SetConsoleMode failed" }
+        $savedConsoleMode = $mode
+    } catch { Write-Warning "Could not turn QuickEdit off ($_). Don't select text in this window while testing." }
+    # Keep the PC awake while this thread (the wait loop below) runs. Reset in finally.
+    if ([HitchrField.Win32]::SetThreadExecutionState($EsContinuous -bor $EsSystemRequired) -eq 0) {
+        Write-Warning "Could not keep the PC awake: set sleep to Never in Windows power settings."
+    }
+
     # ---------------------------------------------------------------- MongoDB
     if (Test-Port $MongoPort) {
         Write-Host "MongoDB already listening on $MongoPort."
@@ -131,14 +177,30 @@ try {
     $env:ENABLE_DEV_ENDPOINTS = "0"
     $env:ENABLE_LEGACY_API = "0"
 
+    $env:PYTHONUNBUFFERED = "1"  # log lines reach the files at once
+
     Write-Host "Starting the API on http://127.0.0.1:$Port (database $DbName) ..."
-    $api = Start-Process -FilePath $Python -PassThru -NoNewWindow -WorkingDirectory $Backend -ArgumentList @(
+    # Output goes to files, never to this console (a console selection would pause the API).
+    # -NoNewWindow keeps it attached to this console, so closing the window also stops it.
+    New-Item -ItemType Directory -Force $DevHome | Out-Null
+    # Keep the previous run's logs: after a freeze or crash the first move is usually to restart.
+    foreach ($log in $ApiOutLog, $ApiErrLog) {
+        if (Test-Path $log) { Move-Item -Force $log ($log -replace '\.log$', '.prev.log') }
+    }
+    $api = Start-Process -FilePath $Python -PassThru -NoNewWindow -WorkingDirectory $Backend `
+        -RedirectStandardOutput $ApiOutLog -RedirectStandardError $ApiErrLog -ArgumentList @(
         "-m", "uvicorn", "server:app", "--host", "127.0.0.1", "--port", "$Port")
+    [void]$api.Handle  # keep the handle so ExitCode is still readable after the process exits
     $started += $api
-    Wait-Until {
-        if ($api.HasExited) { throw "The API exited (code $($api.ExitCode)). See the messages above." }
-        try { (Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 "http://127.0.0.1:$Port/api/health").StatusCode -eq 200 } catch { $false }
-    } 60 "the API"
+    try {
+        Wait-Until {
+            if ($api.HasExited) { throw "The API exited (code $($api.ExitCode))." }
+            try { (Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 "http://127.0.0.1:$Port/api/health").StatusCode -eq 200 } catch { $false }
+        } 60 "the API"
+    } catch {
+        Write-LogTail $ApiErrLog
+        throw
+    }
     $field = Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 "http://127.0.0.1:$Port/field"
     if ($field.StatusCode -ne 200) { throw "/field is not being served" }
     Write-Host "API up. Local test page: http://127.0.0.1:$Port/field"
@@ -189,12 +251,15 @@ try {
     Write-Host "  It lets its holder sign in as any phone number; share it only with the testers."
     Write-Host "  Logins last 2 days. To sign everyone out: restart with -RotateSecret."
     Write-Host "  Runbook: hitchr-campus/docs/field_tests/RUNBOOK.md"
+    Write-Host "  API logs: $ApiErrLog"
+    Write-Host "            $ApiOutLog (requests)"
+    Write-Host "  The PC stays awake while this runs. Keep the lid open and the charger in."
     Write-Host "  Press Ctrl+C to stop everything."
     Write-Host "==============================================================="
 
     while ($true) {
         Start-Sleep -Seconds 2
-        if ($api.HasExited) { Write-Warning "The API stopped (code $($api.ExitCode))."; break }
+        if ($api.HasExited) { Write-Warning "The API stopped (code $($api.ExitCode))."; Write-LogTail $ApiErrLog; break }
         if ($cf -and $cf.HasExited) { Write-Warning "The tunnel stopped. Restart this script for a new URL."; break }
     }
 } finally {
@@ -204,4 +269,6 @@ try {
         try { if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction Stop; Write-Host "  stopped pid $($p.Id)" } } catch {}
     }
     foreach ($n in $envNames) { [Environment]::SetEnvironmentVariable($n, $savedEnv[$n], "Process") }
+    [void][HitchrField.Win32]::SetThreadExecutionState($EsContinuous)
+    if ($null -ne $savedConsoleMode) { [void][HitchrField.Win32]::SetConsoleMode($consoleIn, [uint32]$savedConsoleMode) }
 }

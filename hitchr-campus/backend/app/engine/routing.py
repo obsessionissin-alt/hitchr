@@ -121,6 +121,25 @@ DEST_TIE_M = 2.0  # destination on a junction: try every road meeting there
 DEST_SURFACE_TIE_M = 30.0  # destination nearest a flyover/underpass: prefer a surface road this much further
 MAX_TIED_SNAPS = 4
 U_TURN_PENALTY_S = 45.0  # known heading on a two-way road: turning round costs this much
+# OSM highway values: the network builder names an unnamed road after its type ("residential",
+# "tertiary link"). Never show those to people.
+GENERIC_ROAD_TYPES = ("motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential",
+                      "living_street", "service", "road")
+LANE_ROAD_TYPES = ("residential", "living_street", "service")  # unnamed ones of these are "this lane"
+UNNAMED_ROUTE_LABEL = "local roads"  # route label when no road on it has a real name
+
+
+def generic_road_type(name: Optional[str]) -> Optional[str]:
+    """The OSM highway type a road name merely repeats ("Tertiary link" -> "tertiary"), else None."""
+    key = "_".join((name or "").lower().split())
+    if key.endswith("_link"):
+        key = key[:-len("_link")]
+    return key if key in GENERIC_ROAD_TYPES else None
+
+
+def is_generic_road_name(name: Optional[str]) -> bool:
+    """True for a missing name or a bare OSM highway type: not something to show a person."""
+    return not (name or "").strip() or generic_road_type(name) is not None
 
 
 @dataclass
@@ -385,7 +404,8 @@ def _route_from_legs(legs: List[Leg]) -> Optional[Route]:
     if len(durations) != len(poly.coords):  # defensive; Route.from_doc does the same
         total = durations[-1]
         durations = [total * (s / poly.length) for s in poly.cum]
-    labels = list(dict.fromkeys(leg[0].group or leg[0].id for leg in legs if abs(leg[2] - leg[1]) >= 0.5))
+    names = (leg[0].group or leg[0].id for leg in legs if abs(leg[2] - leg[1]) >= 0.5)
+    labels = list(dict.fromkeys(n for n in names if not is_generic_road_name(n))) or [UNNAMED_ROUTE_LABEL]
     if len(labels) > MAX_ROUTE_LABELS:
         labels = labels[:MAX_ROUTE_LABELS - 1] + ["…"]
     return Route(polyline=poly, durations=durations, road_id="+".join(labels))

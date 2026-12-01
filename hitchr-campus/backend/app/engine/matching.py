@@ -139,6 +139,24 @@ def best_dropoff(route: Route, s_from: float, destination: LatLng) -> tuple[floa
     return best_s, best_pt, best_d
 
 
+def held_candidate(pilot: PilotView, wait: WaitView, fallback_s: float = 0.0) -> Candidate:
+    """A pilot holding an open offer for this wait, as the rider should see them: current along/ETA
+    and progress, without the eligibility filters. Their offer was already revalidated; a fresh
+    `evaluate` may still say "cannot_make_it" or "passed" as they close in and pull over, but they stay
+    on the rider's list until the offer itself closes. `fallback_s`: the offer's s_pickup."""
+    s_p = pickup_still_reachable(pilot.route, pilot.progress_m, wait.pickup, wait.pickup_bearing)
+    if s_p is None:
+        s_p = max(fallback_s, pilot.progress_m)
+    along = max(0.0, s_p - pilot.progress_m)
+    eta = estimate_eta(pilot, s_p)
+    d0 = haversine_m(wait.pickup, wait.destination)
+    drop_s, drop_pt, remaining = best_dropoff(pilot.route, s_p, wait.destination)
+    progress = 0.0 if d0 <= 0 else max(0.0, (d0 - remaining) / d0)
+    return Candidate(True, "offer_open", s_pickup=s_p, along_m=along, eta_s=eta,
+                     slack_s=eta + pilot.wait_window_s - wait.walk_s, progress=progress, remaining_m=remaining,
+                     dropoff=drop_pt, dropoff_s=drop_s)
+
+
 def evaluate(pilot: PilotView, wait: WaitView) -> Candidate:
     if pilot.fix_age_s > FRESH_FIX_S:
         return Candidate(False, "stale")

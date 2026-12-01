@@ -3,14 +3,21 @@ scenarios on Golf Course Road, whose two one-way carriageways run ~40 m apart ei
 Rapid Metro at Sector 42/43 station."""
 import re
 import time
+from datetime import timedelta
 
 import pytest
 
 from app.db import db
+from app.engine import routing
 from app.engine.corridors import default_corridor_router, gurugram_router
 from app.engine.geo import angle_diff_deg, haversine_m
+from app.engine.matching import Candidate, evaluate
+from app.engine.routing import UNNAMED_ROUTE_LABEL, _route_from_legs, corridor_from_points, is_generic_road_name
+from app.interception import riders
+from app.interception.intercepts import announce_text
+from app.interception.pilots import pilot_view
 from app.interception.riders import best_pickup
-from tests.sim import Sim, pt
+from tests.sim import Sim, SimRider, pt
 
 R = gurugram_router()
 
@@ -228,6 +235,61 @@ def test_routing_is_fast_enough_for_the_api():
     assert time.perf_counter() - started < 3.0  # 20 routes
 
 
+# ---------------------------------------------------------------- labels (unnamed OSM roads)
+
+
+@pytest.mark.parametrize("name", ["residential", "Residential", "tertiary_link", "Tertiary link", "secondary link",
+                                  "living street", "living_street", "SERVICE", "road", "motorway_link", "", None])
+def test_generic_road_names(name):
+    assert is_generic_road_name(name)
+
+
+@pytest.mark.parametrize("name", ["Golf Course Road", "Sector Road", "Service Road", "Flyover", "Link Road",
+                                  "Bhauwala Road: Kandoli Chowk ↔ Pondha", "kandoli-arm"])
+def test_real_road_names(name):
+    assert not is_generic_road_name(name)
+
+
+def test_route_labels_skip_unnamed_roads():
+    # Field test 2026-11-29: "secondary_link+Golf Course Road+tertiary_link+...".
+    for a, b in [(SOUTH, NORTH), (NORTH, SOUTH), (place("Genpact Chowk"), place("DLF Galleria")),
+                 (place("Ardee Mall"), NORTH)]:
+        label = R.drive(a, b).road_id
+        assert label and not any(is_generic_road_name(part) for part in label.split("+")), label
+    lanes = [corridor_from_points(f"gur-x{i}", "residential", [(28.45, 77.08 + i * 0.001), (28.45, 77.081 + i * 0.001)],
+                                  15, group="residential") for i in range(2)]
+    route = _route_from_legs([(r, 0.0, r.polyline.length) for r in lanes])
+    assert route.road_id == UNNAMED_ROUTE_LABEL
+
+
+def test_pickup_on_an_unnamed_road_is_never_called_residential(monkeypatch):
+    # Field test 2026-11-29: "residential (where you are)".
+    monkeypatch.setattr(routing, "_provider", R)
+    roads = {r.id: r for r in R.roads}
+    labels = []
+    for r in [r for r in R.roads if r.name == "residential" and r.pickup_ok][::60]:
+        here = r.polyline.point_at(r.polyline.length / 2)
+        name = riders.plan_pickups(pt(here), pt(NORTH))[0]["pickup"]["name"]
+        labels.append(name.split(" (")[0])
+        assert not is_generic_road_name(labels[-1]), name
+    assert "This lane" in labels
+    # A lane with no place within 80 m but one within 250 m is named after that place.
+    lane = (28.453343, 77.08363)  # residential road ~120 m from ROF Portico
+    first = riders.plan_pickups(pt(lane), pt(NORTH))[0]["pickup"]
+    assert is_generic_road_name(roads[first["road_id"]].name)
+    assert first["name"].startswith("Near ROF Portico")
+
+
+def test_announce_never_names_an_unnamed_road():
+    cand = Candidate(True, along_m=210)
+    for name in ("residential (walk about 50 m)", "This lane (where you are)", "This road (walk about 40 m)",
+                 "tertiary link"):
+        text = announce_text(cand, {"pickup": {"name": name}, "destination": {"name": "DLF Phase 1 Metro"}})
+        assert text == "Rider waiting 200 metres ahead, going towards DLF Phase 1 Metro.", text
+    text = announce_text(cand, {"pickup": {"name": "Sector 42/43 Metro Station"}, "destination": {}})
+    assert text == "Rider waiting 200 metres ahead at Sector 42/43 Metro Station."
+
+
 # ---------------------------------------------------------------- scenarios (real API + matcher)
 
 
@@ -297,3 +359,155 @@ async def test_plan_offers_landmarks_in_gurugram(sim):
     first = r.json()["options"][0]
     assert first["pickup"]["name"].startswith("Near Sector 42/43")
     assert first["pickup"]["road_id"] == NB.road.id
+
+
+# ---------------------------------------------------------------- rider's view of an open offer
+
+
+NB_ROAD = R.drive(SOUTH, NORTH).polyline  # northbound pilots pass the Sector 42/43 station on its NB side
+
+
+async def _wait_at_station(sim, here):
+    """Rider standing at `here` picks the named option "Sector 42/43 Metro Station" (a walk away)."""
+    user, token = await sim._user("Riya")
+    rider_headers = {"Authorization": f"Bearer {token}"}
+    r = await sim.client.post("/api/v1/rider/plans", json={"location": pt(here), "destination": pt(NORTH)},
+                              headers=rider_headers)
+    assert r.status_code == 200, r.text
+    option = next(o for o in r.json()["options"] if o["pickup"]["name"] == "Sector 42/43 Metro Station")
+    r = await sim.client.post("/api/v1/rider/waits", headers=rider_headers,
+                              json={"location": pt(here), "destination": pt(NORTH, name="DLF Phase 1 Metro"),
+                                    "pickup": option["pickup"]})
+    assert r.status_code == 200, r.text
+    return SimRider(sim, user, token, r.json()), option
+
+
+async def _rider_fix(rider, at):
+    r = await rider.post(f"/rider/waits/{rider.wait_id}/fixes", {"fix": pt(at, acc=8)})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def _reason(pilot, rider):
+    """What a fresh evaluation says about this pilot for this rider right now."""
+    session = await db.pilot_sessions.find_one({"id": pilot.session_id}, {"_id": 0})
+    user = await db.users.find_one({"id": pilot.id}, {"_id": 0})
+    return evaluate(pilot_view(session, user), riders.wait_view(await rider.wait())).reason
+
+
+async def test_open_offer_keeps_pilot_on_riders_list(sim):
+    """Field test 2026-11-29: the rider chose the station a ~100 s walk away and stayed where they were;
+    as the pilot closed in, slack fell below SLACK_MIN_S and the rider saw "Dropped: cannot_make_it"
+    twice while that pilot's offer was still open (and the pilot then accepted). While an offer is
+    open the pilot stays on the rider's list with a live ETA; nothing is reported dropped."""
+    pickup_guess = NB_ROAD.project(place("Sector 42/43 Metro Station")).s
+    here = NB_ROAD.point_at(pickup_guess - 100)  # ~100 m south of the pickup, beside the road
+    rider, option = await _wait_at_station(sim, here)
+    wait = await rider.wait()
+    assert 90 <= wait["walk_s"] <= 120 and wait["walk_s"] == option["walk_s"]
+    pickup = (wait["pickup"]["lat"], wait["pickup"]["lng"])
+    pickup_s = NB_ROAD.project(pickup).s
+    assert NB_ROAD.project(pickup).lateral < 5 and 80 < pickup_s - NB_ROAD.project(here).s < 120
+
+    pilot = await sim.pilot("Syed", at_m=0, road=NB_ROAD, to=NORTH, dest_name="DLF Phase 1 Metro", speed_kmh=30)
+    for _ in range(80):
+        await _rider_fix(rider, here)
+        await sim.step()
+        if await pilot.open_offer():
+            break
+    offer = await pilot.open_offer()
+    assert offer and offer["wait_id"] == rider.wait_id
+    pilot.stop_at(pickup_s - 85)  # pulls over beside the rider, short of the pickup point
+
+    reasons = set()
+    for _ in range(80):
+        await _rider_fix(rider, here)
+        await sim.step()
+        reasons.add(await _reason(pilot, rider))
+        opps = await rider.opportunities()
+        mine = [o for o in opps["opportunities"] if o["pilot_session_id"] == pilot.session_id]
+        assert mine and mine[0]["offer_state"] == "offered", opps
+        assert opps["dropped"] == [] and opps["next_eta_s"] is not None
+        assert (await pilot.open_offer())["id"] == offer["id"]
+        if pilot.mode == "stopped":
+            break
+    assert pilot.mode == "stopped"
+    assert "cannot_make_it" in reasons  # the case being tested really happened: slack < SLACK_MIN_S
+    assert (await rider.wait())["live_walk_s"] >= 80  # the rider is still ~100 m from the pickup
+
+    await _rider_fix(rider, here)
+    await sim.run(6)
+    assert (await rider.opportunities())["dropped"] == []
+    r = await pilot.accept_open_offer()
+    assert r.status_code == 200, r.text
+    wait = await rider.wait()
+    assert wait["state"] == "matched" and wait["dropped"] == []
+
+
+@pytest.mark.parametrize("during_last_tick", [False, True])
+async def test_declined_offer_drops_pilot_with_the_offers_reason(sim, during_last_tick):
+    pickup_guess = NB_ROAD.project(place("Sector 42/43 Metro Station")).s
+    here = NB_ROAD.point_at(pickup_guess - 100)
+    rider, _ = await _wait_at_station(sim, here)
+    pickup_s = NB_ROAD.project(((await rider.wait())["pickup"]["lat"], (await rider.wait())["pickup"]["lng"])).s
+    pilot = await sim.pilot("Syed", at_m=0, road=NB_ROAD, to=NORTH, dest_name="DLF Phase 1 Metro", speed_kmh=30)
+    assert await sim.run(240, until=pilot.open_offer)
+    # Close in until a fresh evaluation says "cannot_make_it": the open offer still holds the pilot.
+    for _ in range(80):
+        await sim.step()
+        if await _reason(pilot, rider) == "cannot_make_it":
+            break
+    assert await _reason(pilot, rider) == "cannot_make_it" and NB_ROAD.project(pilot.position).s < pickup_s
+    assert (await rider.opportunities())["dropped"] == []
+    offer = await pilot.open_offer()
+    assert (await pilot.post(f"/intercepts/{offer['id']}/decline")).status_code == 200
+    if during_last_tick:  # declined while the last tick was still running: closed before its matched_at_tick
+        at = (await rider.wait())["matched_at_tick"] - timedelta(seconds=1)
+        await db.intercepts.update_one({"id": offer["id"]}, {"$set": {"closed_at": at}})
+    await sim.step()
+    opps = await rider.opportunities()
+    assert pilot.session_id not in [o["pilot_session_id"] for o in opps["opportunities"]]
+    assert [(d["pilot_session_id"], d["reason"]) for d in opps["dropped"]] == [(pilot.session_id, "pilot_declined")]
+
+
+async def test_rider_at_the_pickup_has_no_walk_left(sim):
+    """Planned walk ~100 s, but the rider walks to the pickup: their live walk is 0, so a pilot ~1 min
+    away is still a match (with the planned walk it would be "cannot_make_it")."""
+    pickup_guess = NB_ROAD.project(place("Sector 42/43 Metro Station")).s
+    here = NB_ROAD.point_at(pickup_guess - 100)
+    rider, option = await _wait_at_station(sim, here)
+    wait = await rider.wait()
+    planned = wait["walk_s"]
+    pickup = (wait["pickup"]["lat"], wait["pickup"]["lng"])
+    pickup_s = NB_ROAD.project(pickup).s
+
+    assert (await _rider_fix(rider, here))["walk_s"] == pytest.approx(planned, abs=10)  # not there yet
+    at_pickup = NB_ROAD.point_at(pickup_s - 15)  # standing at the pickup (within the at-point radius)
+    assert (await _rider_fix(rider, at_pickup))["walk_s"] == 0
+    wait = await rider.wait()
+    assert wait["walk_s"] == planned and wait["live_walk_s"] == 0  # planned walk kept as it was
+    opps = await rider.opportunities()
+    assert opps["walk_s"] == 0 and opps["planned_walk_s"] == planned
+
+    pilot = await sim.pilot("Syed", at_m=pickup_s - 600, road=NB_ROAD, to=NORTH, dest_name="DLF Phase 1 Metro",
+                            speed_kmh=30)
+    session = await db.pilot_sessions.find_one({"id": pilot.session_id}, {"_id": 0})
+    pv = pilot_view(session, await db.users.find_one({"id": pilot.id}, {"_id": 0}))
+    planned_view = riders.wait_view({**wait, "live_walk_at": None})
+    assert planned_view.walk_s == planned and evaluate(pv, planned_view).reason == "cannot_make_it"
+    live = evaluate(pv, riders.wait_view(wait))
+    assert live.eligible and live.eta_s < planned
+
+    await _rider_fix(rider, at_pickup)
+    await sim.step()
+    assert await pilot.open_offer(), "offered: the rider is already at the pickup"
+    for _ in range(10):
+        await _rider_fix(rider, at_pickup)
+        await sim.step()
+        assert await _reason(pilot, rider) != "cannot_make_it"
+        if pickup_s - NB_ROAD.project(pilot.position).s < 120:
+            break
+
+    # Without fresh fixes the matcher goes back to the planned walk.
+    sim.clock.advance(riders.LIVE_WALK_FRESH_S + 1)
+    assert riders.current_walk_s(await rider.wait()) == planned

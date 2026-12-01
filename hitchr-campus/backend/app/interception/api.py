@@ -174,7 +174,8 @@ async def rider_opps(wait_id: str, user=Depends(current_user)):
     return {
         "state": "ready",
         "pickup": wait["pickup"],
-        "walk_s": wait.get("walk_s"),
+        "walk_s": round(riders.current_walk_s(wait)),  # live while the rider's fixes are fresh
+        "planned_walk_s": wait.get("walk_s"),
         "away_from_pickup": wait.get("away_from_pickup", False),
         "opportunities": opps,
         "next_eta_s": min((o["eta_s"] for o in opps), default=None),

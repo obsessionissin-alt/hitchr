@@ -176,6 +176,7 @@ button:disabled{opacity:.45}
       <div id="homePilot" hidden>
         <label for="seats">Free seats</label><select id="seats"><option>1</option><option>2</option><option>3</option><option>4</option></select>
         <label>Vehicle</label><div class="seg" id="vehSeg"><button type="button" data-v="bike">Bike</button><button type="button" data-v="scooter">Scooter</button><button type="button" data-v="car">Car</button></div>
+        <p id="voiceHint" class="mut">Voice is off: ride requests won't be read out while you drive. <button id="btnVoiceHome" class="link" type="button">Turn voice on</button></p>
         <button id="btnGoLive" class="pri wide" type="button">Go Live</button>
         <p class="mut">Keep this screen on and the phone mounted while live.</p>
       </div>
@@ -233,7 +234,7 @@ var S = {
   pilotNames: {}, seenOpps: {}, seenDrops: {}, lastRide: null, liveId: null, waitId: null, waitState: null,
   voice: false, follow: true, wantWake: false, wake: null, endingOnPurpose: false, banner: null,
   accBucket: '', gpsErr: '', gpsErrAt: 0, gpsWatch: null, lastStopped: null, lastGpsWeak: null,
-  online: true, placesLoadedOnce: false, wakeFailed: false, burned: {}, placesRetryAt: 0, placesFails: 0,
+  online: true, wakeFailed: false, burned: {}, placesRetryAt: 0, placesFails: 0,
   goneChecked: false
 };
 
@@ -288,6 +289,12 @@ var REASONS = {
 };
 function reasonText(r) { return REASONS[r] || String(r || 'unknown').replace(/_/g, ' '); }
 var RIDE_TITLES = { confirmed: 'Heading to the pickup', at_point: 'At the pickup', met: 'Met - ready to start', in_ride: 'On the ride', ended: 'Ride ended', settled: 'Ride settled', cancelled: 'Ride cancelled' };
+var GONE_RIDE_RETRIES = 5;  // network retries (5 s apart) when looking up a ride that just left /me/state
+// Ride states that mean a ride event already happened (409 bad_state "(<state>)"), and what to say then.
+var RIDE_AHEAD = { arrived: ['at_point', 'met', 'in_ride', 'ended', 'settled'], met: ['met', 'in_ride', 'ended', 'settled'],
+  start: ['in_ride', 'ended', 'settled'], end: ['ended', 'settled'], cancel: ['cancelled'] };
+var RIDE_DONE_MSG = { arrived: 'Already marked arrived', met: 'PIN already confirmed', start: 'Ride already started',
+  end: 'Ride already ended', cancel: 'Ride already cancelled' };
 
 // ------------------------------------------------------------------ API
 function ApiError(status, code, message, network) {
@@ -356,8 +363,9 @@ async function act(btn, label, fn, onErr) {
     return await fn();
   } catch (e) {
     if (!e.handled) {
-      log(errLine(label, e));
-      if (!(onErr && onErr(e))) {
+      var dealt = !!(onErr && onErr(e));
+      if (!e.already) log(errLine(label, e));  // "already happened" is logged calmly by alreadyDone
+      if (!dealt) {
         if (e.network) toast(e.message + ' - check the screen: it may have gone through. Try again if not.', 'err');
         else toast(e.message, 'err');
       }
@@ -368,11 +376,14 @@ async function act(btn, label, fn, onErr) {
     if (btn) btn.disabled = false;
   }
 }
-// 409 codes that mean "this already happened" (e.g. the first try landed but its reply was lost).
-function alreadyDone(e, codes) {
+// 409 codes that mean "this already happened" (the other phone did it first, or our first try landed
+// and only its reply was lost). Not an error: an info line and a toast; act() then resyncs the screen.
+function alreadyDone(e, codes, msg) {
   if (e.status !== 409 || codes.indexOf(e.code) < 0) return false;
-  log('(' + e.code + ': already done - screen updated)');
-  toast('Already done - screen updated');
+  e.already = true;
+  msg = msg || 'Already done';
+  log(msg + ' (409 ' + e.code + ': ' + e.message + ') - screen updated');
+  toast(msg + ' - screen updated');
   return true;
 }
 
@@ -489,12 +500,29 @@ function speak(text) {
   try {
     var u = new SpeechSynthesisUtterance(text);
     u.lang = 'en-IN';
+    u.onerror = function (ev) { log('Voice error: ' + (ev.error || '?') + ' ("' + text.slice(0, 40) + '")'); };
     window.speechSynthesis.speak(u);
     return true;
   } catch (e) { log('Voice failed: ' + e.message); return false; }
 }
+// Each offer is spoken once. One spoken while the page was hidden (Chrome may mute it) is said again
+// when the page comes back, so a pilot who looks at the phone still hears it.
 function speakOffer(it) {
-  if (!S.spoken[it.id] && speak(it.announce || 'Rider waiting ahead')) S.spoken[it.id] = 1;
+  if (S.spoken[it.id] === 1) return;
+  if (speak(it.announce || 'Rider waiting ahead')) {
+    S.spoken[it.id] = document.visibilityState === 'visible' ? 1 : 'hidden';
+    log('Voice: offer ' + sid(it.id) + ' read out');
+  }
+}
+function speakOpenOffers() {
+  var me = S.user && S.user.id;
+  ((S.st && S.st.intercepts) || []).forEach(function (it) { if (it.pilot_id === me && it.state === 'offered') speakOffer(it); });
+}
+function enableVoice() {
+  if (!window.speechSynthesis) { toast('No voice support in this browser', 'err'); return; }
+  S.voice = true; speak('Voice prompts on'); log('Voice enabled');
+  speakOpenOffers();  // offers that arrived while voice was off were never spoken: say them now
+  renderAll();
 }
 function vibrate(pattern) { try { if (navigator.vibrate) navigator.vibrate(pattern || [250, 120, 250]); } catch (e) { /* unsupported */ } }
 
@@ -631,13 +659,15 @@ async function onClosedIntercept(it, me) {
   delete S.itCards[it.id];
 }
 function myRating(rv) { return rv.ratings && rv.ratings[rv.role === 'pilot' ? 'by_pilot' : 'by_rider']; }
-async function checkGoneRide(id, afterReload) {
+async function checkGoneRide(id, afterReload, tries) {
   try {
     var rv = await api('GET', '/rides/' + id);
     log('Ride ' + sid(id) + ' is now ' + rv.state + (rv.cancel_reason ? ' (' + rv.cancel_reason + ')' : '') + (rv.shared_distance_km !== undefined ? ', ' + rv.shared_distance_km + ' km' : '') + (afterReload ? ' (checked after reload)' : ''));
     if ((rv.state === 'ended' || rv.state === 'settled') && !myRating(rv) && !S.rated[id]) {
+      var fresh = !S.post || S.post.id !== id;
       S.post = rv;
       renderAll();
+      if (fresh && !afterReload) promptRating(rv);
       return;
     }
     if (rv.state === 'cancelled' && !afterReload) {
@@ -648,7 +678,22 @@ async function checkGoneRide(id, afterReload) {
   } catch (e) {
     if (e.status === 404) clearLastRide(id);
     if (!e.handled) log('Could not load ride ' + sid(id) + ': ' + e.message);
+    // Without this lookup the pilot never sees the rating, so retry a lost network a few times.
+    if (e.network && (tries || 0) < GONE_RIDE_RETRIES) setTimeout(function () { checkGoneRide(id, afterReload, (tries || 0) + 1); }, 5000);
   }
+}
+// The pilot's ride leaves /me/state the moment it ends (the rider's stays until settled), so the
+// pilot's rating sits in "Ride finished" instead of the ride card: call it out and bring it into view.
+function promptRating(rv) {
+  var who = rv.peer && rv.peer.first_name || 'your ' + (rv.role === 'pilot' ? 'rider' : 'pilot');
+  log('Asked to rate ' + who + ' (ride ' + sid(rv.id) + ')');
+  if (rv.role === 'pilot') {  // the rider already saw the rating on the ride card; "when stopped" is driver wording
+    vibrate([200, 100, 200]);
+    speak('Ride ended. When you are stopped, please rate ' + who);
+  }
+  toast('Ride finished - please rate ' + who);
+  var sec = $('secPost');
+  try { sec.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) { sec.scrollIntoView(); }
 }
 function clearLastRide(id) { if (store.get('hx_last_ride') === id) store.del('hx_last_ride'); }
 function setBanner(kind, text, tag) { S.banner = text ? { kind: kind, text: text, tag: tag || '' } : null; }
@@ -723,27 +768,23 @@ async function loadRiderOpps() {
 
 // ------------------------------------------------------------------ places / destination
 // Automatic loads back off after a failure (5 s, 10 s, ... up to 60 s); "Refresh list" calls loadPlaces directly.
+// Places are listed only around a GPS fix: without one the server returns every city's places in one
+// mixed list (Dehradun next to Gurugram), which is no use as a destination picker.
 function autoLoadPlaces() {
   if (S.placesBusy || Date.now() < S.placesRetryAt) return;
   loadPlaces();
 }
 async function loadPlaces() {
-  if (S.placesBusy) return;
+  if (S.placesBusy || !S.pos) return;
   S.placesBusy = true;
   try {
-    var d;
-    if (S.pos) {
-      var q = '?lat=' + S.pos.lat.toFixed(6) + '&lng=' + S.pos.lng.toFixed(6);
-      d = await api('GET', '/places' + q + '&radius_m=3000');
-      if (!d.places.length) d = await api('GET', '/places' + q + '&radius_m=10000');
-      S.placesNear = true;
-    } else {
-      d = await api('GET', '/places');
-    }
+    var q = '?lat=' + S.pos.lat.toFixed(6) + '&lng=' + S.pos.lng.toFixed(6);
+    var d = await api('GET', '/places' + q + '&radius_m=3000');
+    if (!d.places.length) d = await api('GET', '/places' + q + '&radius_m=10000');
+    S.placesNear = true;
     S.places = d.places || [];
-    S.placesLoadedOnce = true;
     S.placesFails = 0; S.placesRetryAt = 0;
-    log('Places loaded: ' + S.places.length + (S.placesNear ? ' near you' : ' (no GPS yet)'));
+    log('Places loaded: ' + S.places.length + ' near you');
     renderAll();
   } catch (e) {
     S.placesNear = false;
@@ -816,7 +857,7 @@ async function goLive(btn) {
     await resync(true);
   }, function (e) {
     if (e.code === 'profile_incomplete') { S.user.name = ''; renderAll(); }
-    return alreadyDone(e, ['already_live']);
+    return alreadyDone(e, ['already_live'], "You're already live");
   });
 }
 async function goOffline(btn) {
@@ -838,7 +879,8 @@ async function acceptOffer(btn, it) {
     await resync(true);
   }, function (e) {
     if (e.code === 'moving') { toast('Pull over first - you must be stopped to accept', 'err'); speak('Pull over first'); return true; }
-    if (e.code === 'not_open' && /confirmed/.test(e.message)) return alreadyDone(e, ['not_open']);
+    // The server only looks up this pilot's own offers, so "(confirmed)" means our accept already landed.
+    if (/\(confirmed\)/.test(e.message)) return alreadyDone(e, ['not_open'], 'Already accepted');
     return false;
   });
 }
@@ -848,6 +890,9 @@ async function declineOffer(btn, it) {
     S.burned[it.wait_id] = 'declined';
     log('Declined offer ' + sid(it.id));
     await resync(true);
+  }, function (e) {
+    // The 409 doesn't say why (declined before, timed out, taken by another pilot): the offer is closed either way.
+    return alreadyDone(e, ['not_open'], 'Request already closed');
   });
 }
 async function offerLift(btn, o) {
@@ -884,7 +929,7 @@ async function chooseOption(btn, o) {
     log('Ready for pickup: wait ' + sid(w.id) + ' at ' + (w.pickup && w.pickup.name) + ', walk ' + fmtEta(w.walk_s));
     S.options = null; S.banner = null;
     await resync(true);
-  }, function (e) { return alreadyDone(e, ['already_waiting']); });
+  }, function (e) { return alreadyDone(e, ['already_waiting'], "You're already waiting"); });
 }
 async function pingPilot(btn, o) {
   var w = S.st && S.st.rider_wait;
@@ -903,7 +948,7 @@ async function stopWaiting(btn) {
     await api('POST', '/rider/waits/' + w.id + '/cancel');
     log('Stopped waiting');
     await resync(true);
-  });
+  }, function (e) { return alreadyDone(e, ['not_waiting'], 'Wait already closed'); });
 }
 async function extendWait(btn) {
   var w = S.st && S.st.rider_wait;
@@ -925,11 +970,10 @@ async function rideEvent(btn, type, extra) {
     if (type === 'met') $('pinIn').value = '';
     await resync(true);
   }, function (e) {
-    // bad_state "(<state>)" past the step we asked for: an earlier tap landed and only its reply was lost.
-    var AHEAD = { arrived: ['at_point', 'met', 'in_ride', 'ended', 'settled'], met: ['met', 'in_ride', 'ended', 'settled'],
-      start: ['in_ride', 'ended', 'settled'], end: ['ended', 'settled'] };
+    // bad_state "(<state>)" past the step we asked for: the other phone got there first (both can End),
+    // or an earlier tap landed and only its reply was lost.
     var m = /\((\w+)\)/.exec(e.message || '');
-    return !!(m && AHEAD[type] && AHEAD[type].indexOf(m[1]) >= 0) && alreadyDone(e, ['bad_state']);
+    return !!(m && RIDE_AHEAD[type] && RIDE_AHEAD[type].indexOf(m[1]) >= 0) && alreadyDone(e, ['bad_state'], RIDE_DONE_MSG[type]);
   });
 }
 
@@ -981,7 +1025,7 @@ function renderAll() {
   if (ps) renderPilot(ps);
   if (w && w.state === 'ready' && !ride) renderRiderWait(w);
   if (home) {
-    if (!S.placesLoadedOnce || (!S.placesNear && S.pos)) autoLoadPlaces();
+    if (!S.placesNear && S.pos) autoLoadPlaces();
     renderHome();
   }
   updateMap(false);
@@ -993,11 +1037,13 @@ function renderHome() {
   show('homeBody', !!S.role);
   show('homePilot', S.role === 'pilot');
   show('homeRider', S.role === 'rider');
+  show('voiceHint', !S.voice && !!window.speechSynthesis);
   $('destNow').textContent = S.dest ? 'To: ' + S.dest.name : 'Choose a destination below';
   Array.prototype.forEach.call($('vehSeg').children, function (bt) { bt.className = bt.getAttribute('data-v') === S.vehicle ? 'on' : ''; });
   var f = $('placeFilter').value.trim().toLowerCase();
   var items = S.places.filter(function (p) { return !f || p.name.toLowerCase().indexOf(f) >= 0; });
   show('placesEmpty', !items.length);
+  $('placesEmpty').textContent = S.pos ? 'No known places nearby. Tap the map to drop a pin.' : 'Waiting for GPS to list places near you. You can also tap the map to drop a pin.';
   keyedList($('placesList'), items, function (p) { return p.name + '|' + p.lat + '|' + p.lng; }, function () {
     var a = el('span'), z = el('span');
     var ent = {};
@@ -1091,7 +1137,8 @@ function renderRiderWait(w) {
   var d = S.riderOpps;
   var info = $('wInfo');
   info.textContent = '';
-  info.appendChild(document.createTextNode('Walk ' + fmtEta(w.walk_s) + ' · going to ' + (w.destination && w.destination.name || 'pin') + ' · wait ends in '));
+  var liveWalk = S.riderOpps && S.riderOpps.walk_s != null ? S.riderOpps.walk_s : w.walk_s;  // live walk the matcher uses
+  info.appendChild(document.createTextNode('Walk ' + fmtEta(liveWalk) + ' · going to ' + (w.destination && w.destination.name || 'pin') + ' · wait ends in '));
   info.appendChild(el('span', { cls: 'cd', 'data-until': String(localOf(w.expires_at) || 0) }));
   show('wAway', !!w.away_from_pickup);
   var opps = d && d.opportunities ? d.opportunities : (w.opportunities || []);
@@ -1194,7 +1241,7 @@ function buildContribution(box, r) {
       log('Contribution sent: ₹' + a + ' (' + m + ') -> ' + rv.state);
       toast('Contribution recorded');
       await resync(true);
-    }, function (e) { return alreadyDone(e, ['bad_state']); });
+    }, function (e) { return alreadyDone(e, ['bad_state'], 'Contribution already recorded'); });
   } }, ['Send contribution']);
   box.appendChild(el('h3', { text: 'Contribution' }));
   box.appendChild(el('p', { cls: 'mut', text: 'Suggested ₹' + sug + ' for ' + (r.shared_distance_km || 0) + ' km. Pay the pilot directly; this only records it.' }));
@@ -1229,7 +1276,7 @@ function buildRating(box, r) {
       toast('Thanks for rating');
       renderAll();
     }, function (e) {
-      if (e.code === 'already_rated') { S.rated[r.id] = 1; if (S.post && S.post.id === r.id) S.post = null; clearLastRide(r.id); renderAll(); return true; }
+      if (alreadyDone(e, ['already_rated'], 'Already rated')) { S.rated[r.id] = 1; if (S.post && S.post.id === r.id) S.post = null; clearLastRide(r.id); renderAll(); return true; }
       return false;
     });
   } }, ['Send rating']);
@@ -1352,21 +1399,18 @@ function wire() {
   $('rolePilot').addEventListener('click', function () { S.role = 'pilot'; store.set('hx_role', 'pilot'); S.options = null; log('Role: pilot'); renderAll(); });
   $('roleRider').addEventListener('click', function () { S.role = 'rider'; store.set('hx_role', 'rider'); log('Role: rider'); renderAll(); });
   $('placeFilter').addEventListener('input', renderHome);
-  $('btnPlaces').addEventListener('click', function () { S.placesNear = false; loadPlaces(); });
+  $('btnPlaces').addEventListener('click', function () {
+    if (!S.pos) { toast('Waiting for GPS - places are listed around your position', 'err'); return; }
+    S.placesNear = false; loadPlaces();
+  });
   Array.prototype.forEach.call($('vehSeg').children, function (b) {
     b.addEventListener('click', function () { S.vehicle = b.getAttribute('data-v'); store.set('hx_vehicle', S.vehicle); renderHome(); });
   });
   $('btnGoLive').addEventListener('click', function (e) { goLive(e.currentTarget); });
   $('btnFind').addEventListener('click', function (e) { findPickup(e.currentTarget); });
   $('btnOffline').addEventListener('click', function (e) { goOffline(e.currentTarget); });
-  $('btnVoice').addEventListener('click', function () {
-    if (!window.speechSynthesis) { toast('No voice support in this browser', 'err'); return; }
-    S.voice = true; speak('Voice prompts on'); log('Voice enabled');
-    // Offers that arrived while voice was off were never spoken: say them now.
-    var me = S.user && S.user.id;
-    ((S.st && S.st.intercepts) || []).forEach(function (it) { if (it.pilot_id === me && it.state === 'offered') speakOffer(it); });
-    renderAll();
-  });
+  $('btnVoice').addEventListener('click', enableVoice);
+  $('btnVoiceHome').addEventListener('click', enableVoice);
   $('btnStopWait').addEventListener('click', function (e) { stopWaiting(e.currentTarget); });
   $('btnExtend').addEventListener('click', function (e) { extendWait(e.currentTarget); });
   $('btnArrived').addEventListener('click', function (e) { rideEvent(e.currentTarget, 'arrived'); });
@@ -1387,7 +1431,7 @@ function wire() {
       await api('POST', '/rider/waits/' + r.wait_id + '/cancel');
       log('Rider cancelled the ride and stopped waiting');
       await resync(true);
-    });
+    }, function (err) { return alreadyDone(err, ['not_waiting'], 'Wait already closed'); });
   });
   $('btnPostDone').addEventListener('click', function () { if (S.post) clearLastRide(S.post.id); S.post = null; renderAll(); });
   $('btnFollow').addEventListener('click', function () { setFollow(!S.follow); });
@@ -1398,7 +1442,8 @@ function wire() {
       log('App visible again');
       if (S.wantWake) wakeOn(true);
       wakeLoops();
-      if (S.token) quietResync();
+      // Read out an offer still open after the fresh state (new ones are spoken as they arrive).
+      if (S.token) resync(true).then(speakOpenOffers, function (e) { if (!e.handled) log(errLine('resync', e)); });
     } else {
       log('App hidden (screen off or switched app) - GPS updates may pause');
     }

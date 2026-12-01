@@ -21,9 +21,10 @@ from app.clock import now
 from app.db import db
 from app.engine.geo import angle_diff_deg, haversine_m
 from app.engine.matching import WaitView, evaluate
-from app.engine.routing import get_routing_provider
+from app.engine.routing import LANE_ROAD_TYPES, generic_road_type, get_routing_provider, is_generic_road_name
 from app.events import record_event
 from app.interception import common as c
+from app.interception.rides import AT_POINT_M
 
 WAIT_TTL_S = 30 * 60
 AWAY_FROM_PICKUP_M = 300
@@ -41,6 +42,28 @@ MAX_PICKUP_NAME = 120  # PickupPoint.name max_length in the API
 DUPLICATE_OPTION_M = 80  # named options this close to an offered pickup are the same place
 QUIET_ROAD_MPS = 18 / 3.6  # residential lanes and slower: pilots rarely pass there
 QUIET_ROAD_PENALTY_S = 90
+UNNAMED_ROAD_POINT_M = 250  # unnamed road: label the pickup "Near <place>" up to this far away
+PLAIN_ROAD_LABELS = ("This lane", "This road")  # ...else these (residential-class lanes / other roads)
+LIVE_WALK_FRESH_S = 30  # the matcher uses the rider's live walk while their last good fix is this recent
+MAX_RIDER_FIX_ACC_M = 50  # weaker rider fixes don't update the live walk (as pilots.MAX_FIX_ACCURACY_M)
+
+
+def current_walk_s(wait: Dict[str, Any]) -> float:
+    """Seconds the rider needs to reach the pickup: the live walk from their latest good fix while it
+    is fresh, else the planned walk_s (fixed when they chose the pickup)."""
+    live_at = wait.get("live_walk_at")
+    if live_at is not None and wait.get("live_walk_s") is not None \
+            and (now() - live_at).total_seconds() <= LIVE_WALK_FRESH_S:
+        return wait["live_walk_s"]
+    return wait.get("walk_s", 0.0)
+
+
+def live_walk_s(provider, pos, pickup, planned_s: float) -> float:
+    """Walk from a live fix: 0 once at the pickup (same radius as the ride's at-point check), and never
+    more than planned (a rider drifting about while waiting can't make a pilot unreachable)."""
+    if haversine_m(pos, pickup) <= AT_POINT_M:
+        return 0
+    return round(min(provider.walk_seconds(pos, pickup), planned_s))
 
 
 def wait_view(wait: Dict[str, Any]) -> WaitView:
@@ -51,7 +74,7 @@ def wait_view(wait: Dict[str, Any]) -> WaitView:
         pickup=c.latlng(p),
         pickup_bearing=p["bearing"],
         destination=c.latlng(wait["destination"]),
-        walk_s=wait.get("walk_s", 0.0),
+        walk_s=current_walk_s(wait),
     )
 
 
@@ -145,6 +168,10 @@ def best_pickup(provider, near, dest, walk_from) -> Optional[Tuple[Any, float, b
     return chosen, bearing % 360, _is_other_side(cands[0], chosen)
 
 
+def _plain_road_label(name: str) -> str:
+    return PLAIN_ROAD_LABELS[0] if generic_road_type(name) in LANE_ROAD_TYPES else PLAIN_ROAD_LABELS[1]
+
+
 def _fit_name(name: str) -> str:
     """Pickup names go back to the API as-is ("Wait here"), which caps them at MAX_PICKUP_NAME."""
     return name if len(name) <= MAX_PICKUP_NAME else name[:MAX_PICKUP_NAME - 1].rstrip() + "…"
@@ -165,7 +192,13 @@ def plan_pickups(location: Dict, destination: Dict) -> List[Dict[str, Any]]:
 
     points_near = getattr(provider, "points_near", None)
     named = points_near(snap.point, NEAR_NAMED_POINT_M) if points_near else []
-    label = f"Near {named[0][0].name}" if named else snap.road.name
+    if named:
+        label = f"Near {named[0][0].name}"
+    elif not is_generic_road_name(snap.road.name):
+        label = snap.road.name
+    else:  # an unnamed road ("residential"): name it after a place nearby, or just "this lane"
+        nearby = points_near(snap.point, UNNAMED_ROAD_POINT_M) if points_near else []
+        label = f"Near {nearby[0][0].name}" if nearby else _plain_road_label(snap.road.name)
     if other_side:
         where = "other side of the road: traffic there goes your way"
     elif haversine_m(here, snap.point) > WHERE_YOU_ARE_M:
@@ -269,16 +302,19 @@ async def rider_fix(wait_id: str, user_id: str, fix: Dict[str, Any]) -> Dict[str
         raise c.Conflict("not_waiting", "You're not waiting for a ride")
     pos = (fix["lat"], fix["lng"])
     pickup = c.latlng(wait["pickup"])
-    walk_s = round(get_routing_provider().walk_seconds(pos, pickup))
     away = haversine_m(pos, pickup) > AWAY_FROM_PICKUP_M
-    await db[c.RIDER_WAITS].update_one(
-        {"id": wait_id},
-        {"$set": {"last_fix": c.point_doc(pos, acc=fix.get("acc")), "last_fix_at": now(),
-                  "walk_s": walk_s, "away_from_pickup": away}},
-    )
+    t = now()
+    update = {"last_fix": c.point_doc(pos, acc=fix.get("acc")), "last_fix_at": t, "away_from_pickup": away}
+    # walk_s stays the planned walk; the matcher uses live_walk_s while it's fresh (current_walk_s).
+    if fix.get("acc") is None or fix["acc"] <= MAX_RIDER_FIX_ACC_M:
+        planned = wait.get("walk_s")
+        update["live_walk_s"] = live_walk_s(get_routing_provider(), pos, pickup,
+                                            planned if planned is not None else MAX_WALK_S)
+        update["live_walk_at"] = t
+    await db[c.RIDER_WAITS].update_one({"id": wait_id}, {"$set": update})
     if wait["state"] == "matched" and wait.get("ride_id"):
         await rides.on_rider_fix(wait["ride_id"], pos)
-    return {"walk_s": walk_s, "away_from_pickup": away, "state": wait["state"]}
+    return {"walk_s": round(current_walk_s({**wait, **update})), "away_from_pickup": away, "state": wait["state"]}
 
 
 async def close_wait(wait: Dict[str, Any], reason: str) -> bool:

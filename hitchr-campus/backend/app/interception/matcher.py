@@ -23,6 +23,7 @@ from app.engine.matching import (
     OFFER_MAX_ETA_S,
     OFFER_MIN_ETA_S,
     evaluate,
+    held_candidate,
     pickup_still_reachable,
 )
 from app.engine.routing import Route
@@ -109,14 +110,24 @@ async def tick() -> Dict[str, int]:
     for wait in waits:
         wv = riders.wait_view(wait)
         open_by_session: Dict[str, str] = {}
+        offer_s: Dict[str, float] = {}
         no_reask: set = set()
-        async for it in db[c.INTERCEPTS].find({"wait_id": wait["id"]}, {"_id": 0, "pilot_session_id": 1, "state": 1}):
+        closed: Dict[str, Any] = {}  # session -> (closed_at, reason) of its latest closed offer
+        async for it in db[c.INTERCEPTS].find({"wait_id": wait["id"]},
+                                              {"_id": 0, "pilot_session_id": 1, "state": 1, "reason": 1,
+                                               "closed_at": 1, "s_pickup": 1}):
+            sid = it["pilot_session_id"]
             if it["state"] == "offered":
-                open_by_session[it["pilot_session_id"]] = "offered"
+                open_by_session[sid] = "offered"
+                offer_s[sid] = it.get("s_pickup", 0.0)
+            elif it.get("closed_at"):
+                if sid not in closed or it["closed_at"] >= closed[sid][0]:
+                    closed[sid] = (it["closed_at"], it.get("reason") or it["state"])
             if it["state"] in intercepts.NO_REASK_STATES:
-                no_reask.add(it["pilot_session_id"])
+                no_reask.add(sid)
         ranked: List = []
         reasons: Dict[str, str] = {}
+        held: List = []  # open offers whose pilot no longer passes `evaluate` (e.g. cannot_make_it up close)
         for sid, pv in views.items():
             if frozenset((pv.user_id, wait["user_id"])) in blocked:
                 continue
@@ -125,13 +136,9 @@ async def tick() -> Dict[str, int]:
                 ranked.append((cand, sid))
             else:
                 reasons[sid] = cand.reason
+                if sid in open_by_session:
+                    held.append((held_candidate(pv, wv, offer_s[sid]), sid))
         ranked.sort(key=lambda x: x[0].score, reverse=True)
-
-        # Pilots who were on this rider's list last tick but aren't now: say why.
-        previous = {o["pilot_session_id"] for o in wait.get("opportunities", [])}
-        current = {sid for _, sid in ranked[:TOP_N]}
-        dropped = [{"pilot_session_id": sid, "reason": reasons.get(sid, "went_offline"), "at": now()}
-                   for sid in previous - current]
 
         # Fill free offer slots with the best pilots in the safe prompt window.
         open_offers = len(open_by_session)
@@ -151,9 +158,26 @@ async def tick() -> Dict[str, int]:
                 open_by_session[sid] = "offered"
                 session["prompt_intercept_id"] = made["id"]  # one prompt per pilot per tick
 
+        # The rider sees the top pilots plus every pilot being asked about them: a pilot holding an open
+        # offer leaves the list only when that offer closes (never "cannot_make_it" while still asked).
+        shown = ranked[:TOP_N] + [x for x in ranked[TOP_N:] if x[1] in open_by_session] + held
+
+        # Pilots who were on this rider's list last tick but aren't now: say why. An offer that closed since
+        # says why it closed (offered on the last list counts too: it may have closed while that tick ran).
+        previous = {o["pilot_session_id"] for o in wait.get("opportunities", [])}
+        was_offered = {o["pilot_session_id"] for o in wait.get("opportunities", []) if o.get("offer_state")}
+        since = wait.get("matched_at_tick")
+        just_closed = {sid: why for sid, (at, why) in closed.items()
+                       if sid in was_offered or since is None or at >= since}
+        current = {sid for _, sid in shown}
+        dropped = [{"pilot_session_id": sid, "at": now(),
+                    "reason": "went_offline" if sid not in views else just_closed[sid] if sid in just_closed
+                    else reasons.get(sid, "went_offline")}
+                   for sid in previous - current]
+
         opportunities = [_opportunity(sessions[sid], users.get(sessions[sid]["user_id"], {}), cand,
                                       open_by_session.get(sid))
-                         for cand, sid in ranked[:TOP_N]]
+                         for cand, sid in shown]
         update: Dict[str, Any] = {"$set": {"opportunities": opportunities, "matched_at_tick": now()}}
         if dropped:
             update["$push"] = {"dropped": {"$each": dropped, "$slice": -5}}
@@ -186,7 +210,7 @@ async def pilot_opportunities(session_id: str, user_id: str) -> List[Dict[str, A
                 "destination_name": w["destination"].get("name"),
                 "along_m": round(cand.along_m),
                 "eta_s": round(cand.eta_s),
-                "rider_walk_s": w.get("walk_s"),
+                "rider_walk_s": round(riders.current_walk_s(w)),
             })
     return sorted(out, key=lambda o: o["along_m"])
 

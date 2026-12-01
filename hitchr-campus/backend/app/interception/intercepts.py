@@ -28,7 +28,7 @@ from app.engine.matching import (
     evaluate,
     pickup_still_reachable,
 )
-from app.engine.routing import Route
+from app.engine.routing import Route, is_generic_road_name
 from app.events import record_event
 from app.interception import common as c
 
@@ -42,11 +42,16 @@ TERMINAL = ("confirmed", "declined", "timed_out", "passed", "withdrawn", "supers
 
 
 def announce_text(cand: Candidate, wait: Dict[str, Any]) -> str:
+    from app.interception.riders import PLAIN_ROAD_LABELS
+
     metres = int(round(cand.along_m / 50.0) * 50) or 50
     where = wait["pickup"].get("name")
     dest = wait["destination"].get("name")
     text = f"Rider waiting {metres} metres ahead"
-    if where and "(where you are)" not in where:
+    label = (where or "").split(" (")[0]  # "Golf Course Road (walk about 50 m)" -> "Golf Course Road"
+    # Only name the pickup when it says something: not "residential" or "This lane".
+    if where and "(where you are)" not in where and not is_generic_road_name(label) \
+            and label not in PLAIN_ROAD_LABELS:
         text += f" at {where}"
     if dest:
         text += f", going towards {dest}"

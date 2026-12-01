@@ -18,7 +18,10 @@ anything, and a passenger or the voice prompt does the rest. Wear a helmet on tw
    characters).
 2. It prints a link like `https://something.trycloudflare.com/field`. Send that link and the access key
    to both testers. The link changes every time the script restarts.
-3. Keep the laptop awake and online (charger in, sleep off) until the test is over.
+3. Keep the laptop online, on the charger, with the **lid open** until the test is over. The script keeps
+   the PC from sleeping while it runs, but closing the lid can still put it to sleep. The API writes its
+   logs to `~/.hitchr-dev/api-field.err.log` (startup and errors) and `api-field.out.log` (requests), not
+   to the window, so clicking or selecting text in the window can't pause the server.
 
 **The access key lets its holder sign in as any phone number; share it only with the testers.** Send it
 directly to each tester, not in a group chat, and use a new key for every test day.
@@ -103,7 +106,7 @@ picks up where you were (live, waiting, in a ride, or rating a finished ride). T
 | "Already done - screen updated" | A tap went through but the reply was lost on a weak network. Nothing to do. |
 | "You already declined ... can't be matched again" under a rider | The same live session is never asked about that rider twice. Go offline and Go Live again to retry. |
 | "GPS stopped reaching the server for 2 min" during a ride | The pilot's live session ended, so the ride distance is no longer counted. Finish the ride and tap **End ride** when you arrive. Note it for the developer. |
-| "No connection to the server" | Check mobile data. If it keeps happening, the laptop may have slept or the link changed. Ask for the new link. |
+| "No connection to the server" | Check mobile data. If it keeps happening, the laptop may have slept (lid closed?) or the link changed. Ask for the new link. The laptop can check `~/.hitchr-dev/api-field.err.log` (after a restart, the previous run's is `api-field.err.prev.log`). |
 | "Wrong access key" | Retype the key exactly, including capitals. |
 | "Session expired - please log in again" | Logins last 2 days, and the organiser may have signed everyone out. Log in again with the current key. |
 | No prompt ever arrives | The pilot must be on the same road, heading towards the rider, and the rider's destination must be in the pilot's direction. Prompts come 45 s to 4 min before reaching the rider. |

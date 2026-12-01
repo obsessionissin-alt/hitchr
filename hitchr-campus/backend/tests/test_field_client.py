@@ -58,7 +58,7 @@ async def test_field_page_served_when_enabled(client):
     assert "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" in body
     assert "OpenStreetMap</a> contributors" in body
     assert "innerHTML" not in body  # all data is rendered with textContent
-    assert len(body.encode("utf-8")) < 80_000
+    assert len(body.encode("utf-8")) < 90_000  # one light page for weak 4G (no build step, no bundles)
 
 
 async def test_field_page_404_when_disabled(clock):
@@ -256,3 +256,128 @@ async def test_offer_lift_to_declined_rider_keeps_current_offer(client, clock, m
 
 async def _stopped(p):
     return p.mode == "stopped"
+
+
+# ---------------------------------------------------------------- server contracts the field client relies on
+
+
+async def _ended_ride(client, clock, monkeypatch):
+    """S1-style pickup, PIN, start and end by the pilot. Returns (sim, pilot, rider, ride_id)."""
+    from tests.sim import Sim
+
+    sim = Sim(client, clock, monkeypatch)
+    rider = await sim.rider("Riya", at_m=3000)
+    pilot = await sim.pilot("Arjun", at_m=1000)
+    await sim.step()
+    offer = await pilot.open_offer()
+    assert offer
+    pilot.stop_at(3000)
+    assert await sim.run(400, until=lambda: _stopped(pilot))
+    await sim.run(6)
+    r = await pilot.accept_open_offer()
+    assert r.status_code == 200, r.text
+    ride_id = r.json()["id"]
+
+    # A second Accept tap whose first reply was lost: the client reads "(confirmed)" as "already accepted".
+    r = await pilot.post(f"/intercepts/{offer['id']}/accept")
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "not_open"
+    assert "(confirmed)" in r.json()["detail"]["message"]
+
+    pin = (await rider.ride())["meet_pin"]
+    assert (await pilot.ride_event(ride_id, "met", pin)).status_code == 200
+    assert (await pilot.ride_event(ride_id, "start")).status_code == 200
+    pilot.resume()
+    await sim.run(30)
+    r = await pilot.ride_event(ride_id, "end")
+    assert r.status_code == 200 and r.json()["state"] == "ended", r.text
+    return sim, pilot, rider, ride_id
+
+
+async def test_end_by_both_phones_and_pilot_rating(client, clock, monkeypatch):
+    """Field test 2026-11-29: both phones tapped End, and the pilot never got to rate the rider."""
+    _, pilot, rider, ride_id = await _ended_ride(client, clock, monkeypatch)
+
+    # The rider's End after the pilot's: 409 bad_state "(ended)", which the client logs as
+    # "Ride already ended", not as an ERROR (RIDE_AHEAD in the page).
+    r = await rider.post(f"/rides/{ride_id}/events", {"type": "end"})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "bad_state"
+    assert "(ended)" in r.json()["detail"]["message"]
+
+    # /me/state drops the ride for the pilot at once (the rider keeps it until settled), so the
+    # client looks the ride up to show the pilot's rating card.
+    assert (await pilot.get("/me/state")).json()["ride"] is None
+    assert (await rider.get("/me/state")).json()["ride"]["id"] == ride_id
+    rv = (await pilot.get(f"/rides/{ride_id}")).json()
+    assert rv["role"] == "pilot" and rv["state"] == "ended" and rv["ratings"]["by_pilot"] is None
+    assert rv["peer"]["first_name"] == "Riya"
+
+    # The pilot's rating with the tags the page offers a pilot.
+    r = await pilot.post(f"/rides/{ride_id}/rating", {"stars": 5, "tags": ["on_time", "easy_to_find", "polite"]})
+    assert r.status_code == 200, r.text
+    rv = (await pilot.get(f"/rides/{ride_id}")).json()
+    assert rv["ratings"]["by_pilot"]["stars"] == 5 and rv["ratings"]["by_rider"] is None
+    r = await pilot.post(f"/rides/{ride_id}/rating", {"stars": 4})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "already_rated"  # client: "Already rated"
+
+
+async def test_cancel_closed_wait_is_not_waiting(client, clock, monkeypatch):
+    """A second "Stop waiting" (first reply lost) answers 409 not_waiting: the client says "Wait already closed"."""
+    from tests.sim import Sim
+
+    rider = await Sim(client, clock, monkeypatch).rider("Riya", at_m=3000)
+    assert (await rider.post(f"/rider/waits/{rider.wait_id}/cancel")).status_code == 200
+    r = await rider.post(f"/rider/waits/{rider.wait_id}/cancel")
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "not_waiting"
+
+
+async def test_decline_closed_offer_is_not_open(client, clock, monkeypatch):
+    """A second Decline (first reply lost) answers 409 not_open with no state in the message, so the
+    client treats any not_open on decline as "Request already closed" (it can't match "(declined)")."""
+    from tests.sim import Sim
+
+    sim = Sim(client, clock, monkeypatch)
+    await sim.rider("Riya", at_m=3000)
+    pilot = await sim.pilot("Arjun", at_m=1000)
+    await sim.step()
+    offer = await pilot.open_offer()
+    assert offer
+    assert (await pilot.post(f"/intercepts/{offer['id']}/decline")).status_code == 200
+    r = await pilot.post(f"/intercepts/{offer['id']}/decline")
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "not_open"
+
+
+async def test_field_page_client_behaviour(client):
+    """Static checks for the field-test fixes of 2026-11-29 (the page has no JS test runner)."""
+    body = (await client.get("/field")).text
+    # (7) places are only requested around a GPS fix, never the all-cities list.
+    assert "api('GET', '/places')" not in body
+    assert "api('GET', '/places' + q + '&radius_m=3000')" in body
+    # (5) a voice nudge before Go Live, and open offers read out when voice comes on or the page returns.
+    assert 'id="btnVoiceHome"' in body and 'id="voiceHint"' in body
+    assert body.index('id="voiceHint"') < body.index('id="btnGoLive"')
+    assert "resync(true).then(speakOpenOffers" in body
+    # (4) "already happened" 409s are not logged as errors.
+    assert "if (!e.already) log(errLine(label, e))" in body
+    assert "end: ['ended', 'settled']" in body
+    assert "alreadyDone(e, ['not_open'], 'Request already closed')" in body
+    # (6) the pilot is prompted to rate when the ended ride leaves /me/state.
+    assert "promptRating(rv)" in body
+
+
+def test_field_script_parses(tmp_path):
+    """The inline script must at least parse (`node --check`); skipped where node isn't installed."""
+    import re
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    page = Path(__file__).resolve().parents[1] / "app" / "field" / "static" / "index.html"
+    scripts = re.findall(r"<script>(.*?)</script>", page.read_text(encoding="utf-8"), re.S)
+    assert len(scripts) == 1
+    js = tmp_path / "field.js"
+    js.write_text(scripts[0], encoding="utf-8")
+    r = subprocess.run([node, "--check", str(js)], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
