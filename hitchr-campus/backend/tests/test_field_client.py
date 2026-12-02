@@ -58,7 +58,9 @@ async def test_field_page_served_when_enabled(client):
     assert "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" in body
     assert "OpenStreetMap</a> contributors" in body
     assert "innerHTML" not in body  # all data is rendered with textContent
-    assert len(body.encode("utf-8")) < 90_000  # one light page for weak 4G (no build step, no bundles)
+    # One light page for weak 4G (no build step, no bundles). Raised from 90 kB on 2026-12-03 for search,
+    # suggestions, saved places, consent/delete-my-data, lane detours and the route line (~104 kB).
+    assert len(body.encode("utf-8")) < 110_000
 
 
 async def test_field_page_404_when_disabled(clock):
@@ -261,8 +263,8 @@ async def _stopped(p):
 # ---------------------------------------------------------------- server contracts the field client relies on
 
 
-async def _ended_ride(client, clock, monkeypatch):
-    """S1-style pickup, PIN, start and end by the pilot. Returns (sim, pilot, rider, ride_id)."""
+async def _ended_ride(client, clock, monkeypatch, end_by="pilot"):
+    """S1-style pickup, PIN, start and end (by the pilot unless end_by="rider"). Returns (sim, pilot, rider, ride_id)."""
     from tests.sim import Sim
 
     sim = Sim(client, clock, monkeypatch)
@@ -288,7 +290,8 @@ async def _ended_ride(client, clock, monkeypatch):
     assert (await pilot.ride_event(ride_id, "start")).status_code == 200
     pilot.resume()
     await sim.run(30)
-    r = await pilot.ride_event(ride_id, "end")
+    ender = rider if end_by == "rider" else pilot
+    r = await ender.post(f"/rides/{ride_id}/events", {"type": "end"})
     assert r.status_code == 200 and r.json()["state"] == "ended", r.text
     return sim, pilot, rider, ride_id
 
@@ -303,13 +306,18 @@ async def test_end_by_both_phones_and_pilot_rating(client, clock, monkeypatch):
     assert r.status_code == 409 and r.json()["detail"]["code"] == "bad_state"
     assert "(ended)" in r.json()["detail"]["message"]
 
-    # /me/state drops the ride for the pilot at once (the rider keeps it until settled), so the
-    # client looks the ride up to show the pilot's rating card.
+    # /me/state drops the ended ride for both people at once (no payment step), so the client
+    # looks the ride up to show the optional rating card.
     assert (await pilot.get("/me/state")).json()["ride"] is None
-    assert (await rider.get("/me/state")).json()["ride"]["id"] == ride_id
+    assert (await rider.get("/me/state")).json()["ride"] is None
+    rv = (await rider.get(f"/rides/{ride_id}")).json()
+    assert rv["role"] == "rider" and rv["state"] == "ended" and rv["ratings"]["by_rider"] is None
     rv = (await pilot.get(f"/rides/{ride_id}")).json()
     assert rv["role"] == "pilot" and rv["state"] == "ended" and rv["ratings"]["by_pilot"] is None
     assert rv["peer"]["first_name"] == "Riya"
+    # The "Ride finished" summary: distance and time (in_ride_at -> ended_at), nothing to pay.
+    assert rv["shared_distance_km"] >= 0 and rv["in_ride_at"] and rv["ended_at"] and rv["ended_by"] == "pilot"
+    assert "contribution" not in rv
 
     # The pilot's rating with the tags the page offers a pilot.
     r = await pilot.post(f"/rides/{ride_id}/rating", {"stars": 5, "tags": ["on_time", "easy_to_find", "polite"]})
@@ -318,6 +326,43 @@ async def test_end_by_both_phones_and_pilot_rating(client, clock, monkeypatch):
     assert rv["ratings"]["by_pilot"]["stars"] == 5 and rv["ratings"]["by_rider"] is None
     r = await pilot.post(f"/rides/{ride_id}/rating", {"stars": 4})
     assert r.status_code == 409 and r.json()["detail"]["code"] == "already_rated"  # client: "Already rated"
+
+
+async def test_rider_end_is_final_and_nothing_blocks(client, clock, monkeypatch):
+    """R4: no payment step. The rider ends the ride; both people can go again at once, unrated."""
+    from app.db import db
+    from tests.sim import BIDHOLI, ROAD, pt
+
+    sim, pilot, rider, ride_id = await _ended_ride(client, clock, monkeypatch, end_by="rider")
+    ride = await db.rides.find_one({"id": ride_id}, {"_id": 0})
+    assert ride["ended_by"] == "rider" and ride["shared_distance_km"] > 0 and "contribution" not in ride
+    ended = [e for e in await sim.events("ride.ended") if e["entity_id"] == ride_id]
+    assert ended and ended[0]["data"]["ended_by"] == "rider"
+
+    # No push to either phone asks for or reports a payment.
+    for who in (pilot, rider):
+        for m in who.inbox:
+            assert m.get("state") != "settled" and "contribution_status" not in m, m
+
+    # Without rating, the rider can ask for the next ride and the pilot keeps driving.
+    r = await client.post("/api/v1/rider/waits",
+                          json={"location": pt(ROAD.point_at(3200)), "destination": pt(BIDHOLI, name="UPES Bidholi")},
+                          headers=auth(rider.token))
+    assert r.status_code == 200, r.text
+    st = (await rider.get("/me/state")).json()
+    assert st["ride"] is None and st["rider_wait"]["state"] == "ready"
+    st = (await pilot.get("/me/state")).json()
+    assert st["ride"] is None and st["pilot_session"]["seats_free"] == 1
+
+    # The retired endpoint answers 410 for anyone, and changes nothing.
+    r = await client.post(f"/api/v1/rides/{ride_id}/contribution", json={"amount": 10})
+    assert r.status_code == 410 and r.json()["detail"]["code"] == "payments_retired"
+    assert (await db.rides.find_one({"id": ride_id}))["state"] == "ended"
+
+    # A ride settled before payments were removed can still be rated.
+    await db.rides.update_one({"id": ride_id}, {"$set": {"state": "settled"}})
+    r = await rider.post(f"/rides/{ride_id}/rating", {"stars": 5})
+    assert r.status_code == 200, r.text
 
 
 async def test_cancel_closed_wait_is_not_waiting(client, clock, monkeypatch):
@@ -346,6 +391,132 @@ async def test_decline_closed_offer_is_not_open(client, clock, monkeypatch):
     assert r.status_code == 409 and r.json()["detail"]["code"] == "not_open"
 
 
+# ---------------------------------------------------------------- NCR build: the calls the page makes
+
+
+async def _named_user(client, phone, name):
+    token = (await login(client, phone))["token"]
+    r = await client.patch("/api/v1/me", json={"name": name}, headers=auth(token))
+    assert r.status_code == 200, r.text
+    return auth(token)
+
+
+async def test_field_home_flow_contract(client):
+    """Consent, one-tap chips, search, where-you-are, Save as, one-tap Get a ride, trips, Delete my data."""
+    from tests.sim import BIDHOLI, ROAD, pt
+
+    h = await _named_user(client, "9876500011", "Riya")
+    here = ROAD.point_at(3000)
+    near = {"lat": here[0], "lng": here[1]}
+
+    # The one-line notice shows while data_consent is null; OK sets data_consent_at.
+    assert (await client.get("/api/v1/me", headers=h)).json()["data_consent"] is None
+    r = await client.patch("/api/v1/me", json={"data_consent": True}, headers=h)
+    assert r.json()["data_consent"] is True and r.json()["data_consent_at"]
+
+    chips = "/api/v1/me/suggestions"
+    assert (await client.get(chips, params={**near, "role": "rider", "limit": 5}, headers=h)).json() == {"suggestions": []}
+    # "Save as College" on the chosen destination (the page sends address null when it has none).
+    r = await client.post("/api/v1/me/places", json={"label": "College", "lat": BIDHOLI[0], "lng": BIDHOLI[1],
+                                                     "name": "Campus gate", "address": None}, headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["kind"] == "college" and r.json()["id"]
+    chip = (await client.get(chips, params={**near, "role": "rider", "limit": 5}, headers=h)).json()["suggestions"][0]
+    assert chip["source"] == "saved" and chip["name"] and chip["reason"] and chip["place_name"] == "Campus gate"
+    assert (chip["lat"], chip["lng"]) == pytest.approx(BIDHOLI)
+
+    # Search: a bare list of {name, address, lat, lng, source}; one character finds saved places only.
+    out = (await client.get("/api/v1/places/search", params={"q": "C", **near}, headers=h)).json()
+    assert out and all(x["source"] == "saved" for x in out)
+    assert out[0]["name"] == "College: Campus gate" and {"lat", "lng", "address"} <= set(out[0])
+    rev = (await client.get("/api/v1/places/reverse", params=near, headers=h)).json()
+    assert set(rev) >= {"label", "address", "source"}
+
+    # Get a ride in one request: no pickup sent, the server uses plan option 0 (where you are).
+    dest = pt(BIDHOLI, name="Campus gate")
+    options = (await client.post("/api/v1/rider/plans", json={"location": pt(here), "destination": dest},
+                                 headers=h)).json()["options"]
+    first = options[0]
+    assert first["kind"] == "on_road" and isinstance(first["in_lane"], bool) and 0 <= first["pickup"]["bearing"] < 360
+    r = await client.post("/api/v1/rider/waits", json={"location": pt(here), "destination": dest}, headers=h)
+    assert r.status_code == 200, r.text
+    pickup = r.json()["pickup"]
+    assert (pickup["lat"], pickup["lng"]) == pytest.approx((first["pickup"]["lat"], first["pickup"]["lng"]))
+
+    trips = (await client.get("/api/v1/me/trips", params={"limit": 5}, headers=h)).json()["trips"]
+    assert trips[0]["role"] == "rider" and trips[0]["destination"]["name"] == "Campus gate"
+    assert trips[0]["started_at"] and "outcome" in trips[0]
+
+    places = (await client.get("/api/v1/me/places", headers=h)).json()["places"]
+    assert [p["label"] for p in places] == ["College"]
+    r = await client.delete("/api/v1/me/data", headers=h)
+    assert r.status_code == 200 and r.json()["ok"] is True
+    assert set(r.json()["deleted"]) == {"location_trails", "trips", "saved_places"}
+    assert r.json()["deleted"]["saved_places"] == 1
+    assert (await client.get("/api/v1/me/places", headers=h)).json() == {"places": []}
+
+
+async def test_field_pilot_route_contract(client):
+    """Go Live returns the route the page draws; /me/state carries only its version (no geometry)."""
+    from tests.sim import BIDHOLI, ROAD, pt
+
+    h = await _named_user(client, "9876500012", "Arjun")
+    r = await client.post("/api/v1/pilot/sessions", json={
+        "location": pt(ROAD.point_at(1000)), "destination": pt(BIDHOLI, name="Campus"), "seats": 2,
+        "vehicle_type": "car", "wait_window_s": 0}, headers=h)
+    assert r.status_code == 200, r.text
+    s = r.json()
+    coords = s["route"]["coords"]
+    assert s["route_version"] == 1 and len(coords) >= 2 and all(len(c) == 2 for c in coords)
+    ps = (await client.get("/api/v1/me/state", headers=h)).json()["pilot_session"]
+    assert ps["id"] == s["id"] and ps["route_version"] == 1 and "route" not in ps
+
+
+async def test_field_lane_detour_contract(client, clock, monkeypatch):
+    """A rider inside a lane (Gurugram Sector 43): what the page shows each side, and the new route
+    pushed to the pilot after accepting (pilot.route_changed), which the page draws."""
+    from app.engine import detours
+    from app.engine.corridors import gurugram_router
+    from tests.sim import Sim, pt
+
+    router = gurugram_router()
+    monkeypatch.setattr(routing, "_provider", router)
+    detours.clear()
+    try:
+        west, genpact, lane = (28.4497, 77.0780), (28.450549, 77.098774), (28.451107, 77.085876)
+        corridor = router.drive(west, genpact)
+        sim = Sim(client, clock, monkeypatch)
+        rider = await sim.rider("Riya", at=lane, to=genpact, dest_name="Genpact Chowk")
+        options = (await rider.post("/rider/plans", {"location": pt(lane),
+                                                     "destination": pt(genpact, name="Genpact Chowk")})).json()["options"]
+        assert options[0]["in_lane"] is True and options[0]["kind"] == "on_road"  # default: where you are
+        assert options[1]["kind"] == "busier_road" and options[1]["note"].startswith("More pilots pass here")
+
+        pilot = await sim.pilot("Arjun", at_m=0, road=corridor.polyline, to=genpact, dest_name="Genpact Chowk",
+                                speed_kmh=30)
+        assert await sim.run(30, until=pilot.open_offer)
+        it = (await pilot.get("/me/state")).json()["intercepts"][0]
+        assert it["kind"] == "pickup_detour" and it["detour_s"] > 0 and it["deadline_at"] and it["pickup"]["name"]
+        assert it["announce"].startswith("Rider waiting in a lane")  # shown and read out verbatim
+        ahead = (await pilot.get(f"/pilot/sessions/{pilot.session_id}/opportunities")).json()
+        assert ahead[0]["kind"] == "pickup_detour" and ahead[0]["off_route_m"] > 0 and ahead[0]["detour_s"] > 0
+        opp = (await rider.opportunities())["opportunities"][0]
+        assert opp["kind"] == "pickup_detour" and isinstance(opp["drops_in_your_lane"], bool)
+        assert "detour" not in (await rider.get(f"/intercepts/{it['id']}")).json()  # no geometry for the rider
+
+        pilot.stop_at(pilot.s + 20)
+        await sim.run(30, until=lambda: _stopped(pilot))
+        await sim.run(6)
+        r = await pilot.accept_open_offer()
+        assert r.status_code == 200, r.text
+        msg = pilot.messages("pilot.route_changed")[-1]
+        assert msg["reason"] == "detour" and msg["route_version"] == 2 and len(msg["route"]["coords"]) >= 2
+        ps = (await pilot.get("/me/state")).json()["pilot_session"]
+        assert ps["route_version"] == msg["route_version"] and "route" not in ps  # the drawn line stays valid
+    finally:
+        detours.clear()
+
+
 async def test_field_page_client_behaviour(client):
     """Static checks for the field-test fixes of 2026-11-29 (the page has no JS test runner)."""
     body = (await client.get("/field")).text
@@ -358,26 +529,66 @@ async def test_field_page_client_behaviour(client):
     assert "resync(true).then(speakOpenOffers" in body
     # (4) "already happened" 409s are not logged as errors.
     assert "if (!e.already) log(errLine(label, e))" in body
-    assert "end: ['ended', 'settled']" in body
+    assert "end: ['ended'" in body  # 'settled' may follow only while the page still knows old rides
     assert "alreadyDone(e, ['not_open'], 'Request already closed')" in body
-    # (6) the pilot is prompted to rate when the ended ride leaves /me/state.
+    # (6) both people get the summary + optional rating when the ended ride leaves /me/state.
     assert "promptRating(rv)" in body
 
 
+async def test_field_page_build_2026_12_03(client):
+    """Static checks for the NCR build (the page has no JS test runner): R1-R4 in the client."""
+    body = (await client.get("/field")).text
+    low = body.lower()
+    # R4: nothing about paying a pilot is left; rating is optional and one tap.
+    for gone in ("contribution", "₹", "upi", "pay the pilot", "suggested amount", "ride settled"):
+        assert gone not in low, gone
+    assert "(optional)" in body and "Tap a star to send." in body
+    # R1/R3: search anywhere (debounced), one-tap chips, where-you-are, saved places, attribution.
+    assert "SEARCH_DEBOUNCE_MS = 250" in body
+    for call in ("'/places/search?q='", "'/me/suggestions'", "'/places/reverse?lat='", "'/me/places'",
+                 "'/me/trips?limit=5'"):
+        assert call in body, call
+    assert "Search © Mappls" in body and "Map data © OpenStreetMap contributors" in body
+    # Consent at login (exact wording), sent before the first Ready / Go Live; Delete my data confirms first.
+    assert ("Hitchr keeps your trips and GPS trail (180 days) to find you rides faster. "
+            "Delete anytime in Settings.") in body
+    assert "api('PATCH', '/me', { data_consent: yes })" in body
+    assert body.count("if (!consentOk()) return;") == 2  # goLive and getRide
+    assert "window.confirm('Delete your trip history, GPS trail and saved places?')" in body
+    assert "api('DELETE', '/me/data'" in body
+    # R2: the rider's default pickup is where they are; other options (busier road) are opt-in.
+    assert "if (!o && planFresh()) o = S.options[0];" in body
+    assert "o.note ||" in body and "'Wait here instead'" in body
+    assert "'Coming into your lane · '" in body
+    # Detour offers: kind/detour_s shown, the server's announce shown and spoken, new route drawn.
+    assert "x.kind === 'pickup_detour'" in body and "it.announce || ''" in body
+    assert "m.type === 'pilot.route_changed'" in body and "API + '/ws?token='" in body
+    assert "e.code === 'busy'" in body
+    # Works anywhere: no city assumptions in the page.
+    for city in ("gurugram", "dehradun", "upes", "kandoli"):
+        assert city not in low, city
+
+
 def test_field_script_parses(tmp_path):
-    """The inline script must at least parse (`node --check`); skipped where node isn't installed."""
+    """The inline script must at least parse (`node --check`). Without node, VS Code's Electron runs
+    as node (ELECTRON_RUN_AS_NODE=1); skipped where neither is installed."""
+    import os
     import re
     import shutil
     import subprocess
     from pathlib import Path
 
+    env = None
     node = shutil.which("node")
     if not node:
-        pytest.skip("node not installed")
+        code = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Microsoft VS Code" / "Code.exe"
+        if not code.is_file():
+            pytest.skip("node not installed")
+        node, env = str(code), {**os.environ, "ELECTRON_RUN_AS_NODE": "1"}
     page = Path(__file__).resolve().parents[1] / "app" / "field" / "static" / "index.html"
     scripts = re.findall(r"<script>(.*?)</script>", page.read_text(encoding="utf-8"), re.S)
     assert len(scripts) == 1
     js = tmp_path / "field.js"
     js.write_text(scripts[0], encoding="utf-8")
-    r = subprocess.run([node, "--check", str(js)], capture_output=True, text=True, timeout=60)
+    r = subprocess.run([node, "--check", str(js)], capture_output=True, text=True, timeout=60, env=env)
     assert r.returncode == 0, r.stderr

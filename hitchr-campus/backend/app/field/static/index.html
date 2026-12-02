@@ -50,13 +50,17 @@ button:disabled{opacity:.45}
 .item{display:flex;justify-content:space-between;gap:8px;width:100%;border:0;border-bottom:1px solid var(--line);border-radius:0;min-height:50px;color:var(--ink);font-weight:600;text-align:left;background:#fff}
 .item.sel{background:#dce8ff}
 .item span:last-child{color:var(--mut);white-space:nowrap;font-weight:500}
+.item small,.sug small{display:block;font-weight:500;color:var(--mut);font-size:13px}
+.sugs{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+.sug{flex:1 1 40%;min-width:0;min-height:56px;padding:8px 10px;text-align:left;border-color:var(--line);color:var(--ink)}
+.sug.sel,.sug:focus{border-color:var(--pri);background:#dce8ff}
 .seg{display:flex;gap:6px}.seg button{flex:1;min-width:0;padding:10px 4px}.seg button.on{background:var(--pri);color:#fff}
 .role button{min-height:72px;font-size:18px}
 .stars{display:flex;gap:6px}.star{flex:1;font-size:28px;color:#9aa0a6;border-color:var(--line);padding:4px}.star.on{color:#d18f00;border-color:#d18f00;background:#fff6dd}
 .tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}.tag{min-height:42px;font-size:15px;padding:6px 10px}.tag.on{background:var(--pri);color:#fff}
 #toasts{position:fixed;left:12px;right:12px;bottom:16px;z-index:2000;display:flex;flex-direction:column;gap:8px;pointer-events:none}
 .toast{background:#202124;color:#fff;padding:12px 14px;border-radius:10px;font-size:16px;font-weight:600;box-shadow:0 2px 8px rgba(0,0,0,.35)}.toast.err{background:var(--bad)}
-#logbox summary{font-weight:700;cursor:pointer;min-height:44px;line-height:44px}
+#logbox summary,#setbox summary{font-weight:700;cursor:pointer;min-height:44px;line-height:44px}
 #logpre{white-space:pre-wrap;word-break:break-word;font:12px/1.35 ui-monospace,Consolas,monospace;max-height:50vh;overflow:auto;background:#15181d;color:#e8e8e8;padding:8px;border-radius:8px;margin:8px 0 0}
 .kv{font-size:13px;color:var(--mut);margin-top:8px;font-family:ui-monospace,Consolas,monospace}
 [hidden]{display:none!important}
@@ -100,9 +104,14 @@ button:disabled{opacity:.45}
     <button id="btnProfile" class="pri wide" type="button">Save</button>
   </section>
 
+  <section id="secConsent" hidden>
+    <p><b>Hitchr keeps your trips and GPS trail (180 days) to find you rides faster. Delete anytime in Settings.</b></p>
+    <div class="row"><button id="btnConsentYes" class="pri" type="button">OK</button><button id="btnConsentNo" type="button">No thanks</button></div>
+  </section>
+
   <section id="secPost" hidden>
     <h2>Ride finished</h2>
-    <p id="postInfo"></p>
+    <p id="postInfo" class="big"></p>
     <div id="postRate"></div>
     <button id="btnPostDone" class="wide" type="button">Done</button>
   </section>
@@ -132,8 +141,6 @@ button:disabled{opacity:.45}
     </div>
     <button id="btnEnd" class="pri wide" type="button">End ride</button>
     <button id="btnPilotCancel" class="bad wide" type="button">Cancel ride</button>
-    <div id="contribBox"></div>
-    <div id="rideRate"></div>
     <div id="rideKv" class="kv"></div>
   </section>
 
@@ -167,26 +174,44 @@ button:disabled{opacity:.45}
     <h2>What are you doing?</h2>
     <div class="row role"><button id="rolePilot" type="button">I'm driving<br>(Pilot)</button><button id="roleRider" type="button">I need a ride<br>(Rider)</button></div>
     <div id="homeBody" hidden>
-      <h3>Where are you going?</h3>
+      <h3>Where to?</h3>
       <p id="destNow" class="big"></p>
-      <input id="placeFilter" type="search" placeholder="Search places" autocomplete="off">
-      <div id="placesEmpty" class="mut" hidden>No known places nearby. Tap the map to drop a pin.</div>
+      <p id="saveRow" class="mut" hidden>Save as: <button class="link" type="button" data-l="Home">Home</button><button class="link" type="button" data-l="Work">Work</button><button class="link" type="button" data-l="PG">PG</button><button class="link" type="button" data-l="College">College</button><button class="link" type="button" data-l="">Other…</button></p>
+      <div id="sugList" class="sugs"></div>
+      <input id="placeFilter" type="search" placeholder="Search anywhere: place, area, address" autocomplete="off" maxlength="80">
+      <div id="placesEmpty" class="mut" hidden></div>
       <div id="placesList" class="list"></div>
-      <p class="mut">Or tap the map to set a destination pin. <button id="btnPlaces" class="link" type="button">Refresh list</button></p>
+      <p class="mut">Or tap the map to drop a pin. <button id="btnPlaces" class="link" type="button">Refresh list</button></p>
+      <p class="kv">Search © Mappls · Map data © OpenStreetMap contributors</p>
       <div id="homePilot" hidden>
-        <label for="seats">Free seats</label><select id="seats"><option>1</option><option>2</option><option>3</option><option>4</option></select>
-        <label>Vehicle</label><div class="seg" id="vehSeg"><button type="button" data-v="bike">Bike</button><button type="button" data-v="scooter">Scooter</button><button type="button" data-v="car">Car</button></div>
+        <div class="row"><div><label for="seats">Free seats</label><select id="seats"><option>1</option><option>2</option><option>3</option><option>4</option></select></div>
+        <div><label>Vehicle</label><div class="seg" id="vehSeg"><button type="button" data-v="bike">Bike</button><button type="button" data-v="scooter">Scooter</button><button type="button" data-v="car">Car</button></div></div></div>
         <p id="voiceHint" class="mut">Voice is off: ride requests won't be read out while you drive. <button id="btnVoiceHome" class="link" type="button">Turn voice on</button></p>
         <button id="btnGoLive" class="pri wide" type="button">Go Live</button>
         <p class="mut">Keep this screen on and the phone mounted while live.</p>
       </div>
       <div id="homeRider" hidden>
-        <button id="btnFind" class="pri wide" type="button">Find pickup</button>
-        <p id="optEmpty" class="mut" hidden>No pickup options found here.</p>
+        <p id="pickupNow" class="big"></p>
+        <p id="supplyNow" class="mut"></p>
+        <button id="btnGetRide" class="pri wide" type="button">Get a ride</button>
+        <p id="optEmpty" class="mut" hidden></p>
+        <h3 id="optHead" hidden>Other pickup points</h3>
         <div id="optList"></div>
       </div>
     </div>
   </section>
+
+  <details id="setbox" hidden>
+    <summary>Settings and my data</summary>
+    <p id="consentNow" class="mut"></p>
+    <button id="btnConsentToggle" class="wide" type="button"></button>
+    <h3>Saved places</h3>
+    <div id="savedList"></div>
+    <h3>Recent trips</h3>
+    <div id="tripList"></div>
+    <button id="btnDeleteData" class="bad wide" type="button">Delete my data</button>
+    <p class="mut">Deletes your trip history, GPS trail and saved places. Your account and past rides stay.</p>
+  </details>
 
   <details id="logbox">
     <summary>Field log (<span id="logCount">0</span>)</summary>
@@ -235,8 +260,20 @@ var S = {
   voice: false, follow: true, wantWake: false, wake: null, endingOnPurpose: false, banner: null,
   accBucket: '', gpsErr: '', gpsErrAt: 0, gpsWatch: null, lastStopped: null, lastGpsWeak: null,
   online: true, wakeFailed: false, burned: {}, placesRetryAt: 0, placesFails: 0,
-  goneChecked: false
+  goneChecked: false,
+  me: null, meAt: 0,                                  // GET /me: data_consent lives here, not in /me/state
+  sugs: [], sugKey: '', sugAt: 0, sugBusy: false,     // one-tap destination chips
+  srch: { q: '', items: null, busy: false, seq: 0, err: '' },
+  planKey: '', planAt: 0, planPos: null, planBusy: false, planErr: '', planRetryAt: 0,
+  route: null, routeGone: 0, here: null, herePos: null, hereBusy: false
 };
+var SEARCH_DEBOUNCE_MS = 250;   // typing pause before /places/search
+var SUGGEST_EVERY_MS = 300000;  // refresh the destination chips every 5 min...
+var SUGGEST_MOVE_M = 500;       // ...or after moving this far
+var PLAN_FRESH_MS = 120000;     // a prefetched pickup plan is reused by "Get a ride" for 2 min...
+var PLAN_MOVE_M = 40;           // ...while the rider stays within this distance of where it was made
+var HERE_MOVE_M = 300;          // re-label "where you are" after moving this far
+var SAVE_LABELS = ['Home', 'Work', 'PG', 'College'];
 
 // ------------------------------------------------------------------ field log + toasts
 var LOG = [];
@@ -274,6 +311,7 @@ function localOf(serverTs) { var t = pt(serverTs); return t === null ? null : t 
 function fmtDist(m) { if (m === null || m === undefined) return '?'; return m < 1000 ? Math.round(m) + ' m' : (m / 1000).toFixed(1) + ' km'; }
 function fmtEta(s) { if (s === null || s === undefined) return '?'; return s < 60 ? Math.round(s) + ' s' : Math.round(s / 60) + ' min'; }
 function fmtLeft(ms) { if (ms <= 0) return '0:00'; var s = Math.round(ms / 1000); return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2); }
+function fmtMins(ms) { var m = Math.round(ms / 60000); return m < 1 ? 'under a minute' : m + ' min'; }
 function fmtAgo(serverTs) { var t = localOf(serverTs); if (t === null) return ''; var s = Math.max(0, Math.round((Date.now() - t) / 1000)); return s < 60 ? s + ' s ago' : Math.round(s / 60) + ' min ago'; }
 var REASONS = {
   stale: "pilot's GPS went quiet", full: "pilot's seats are full", self: "that's you",
@@ -288,8 +326,11 @@ var REASONS = {
   pilot_chose_another_rider: 'you chose another rider', rider_already_matched: 'rider already matched'
 };
 function reasonText(r) { return REASONS[r] || String(r || 'unknown').replace(/_/g, ' '); }
-var RIDE_TITLES = { confirmed: 'Heading to the pickup', at_point: 'At the pickup', met: 'Met - ready to start', in_ride: 'On the ride', ended: 'Ride ended', settled: 'Ride settled', cancelled: 'Ride cancelled' };
+var RIDE_TITLES = { confirmed: 'Heading to the pickup', at_point: 'At the pickup', met: 'Met - ready to start', in_ride: 'On the ride', ended: 'Ride ended', cancelled: 'Ride cancelled' };
 var GONE_RIDE_RETRIES = 5;  // network retries (5 s apart) when looking up a ride that just left /me/state
+// A ride is done at 'ended' (final; nobody pays anybody). 'settled' only shows up on rides from before
+// payments were retired, and means the same.
+function isEnded(state) { return state === 'ended' || state === 'settled'; }
 // Ride states that mean a ride event already happened (409 bad_state "(<state>)"), and what to say then.
 var RIDE_AHEAD = { arrived: ['at_point', 'met', 'in_ride', 'ended', 'settled'], met: ['met', 'in_ride', 'ended', 'settled'],
   start: ['in_ride', 'ended', 'settled'], end: ['ended', 'settled'], cancel: ['cancelled'] };
@@ -420,6 +461,45 @@ function startLoop(name, every, fn, maxBackoff) {
 }
 function wakeLoops() {
   Object.keys(loops).forEach(function (k) { var L = loops[k]; if (L.fails) { L.fails = 0; if (L.wake) L.wake(); } });
+  if (WS.timer) { clearTimeout(WS.timer); WS.timer = null; WS.fails = 0; wsOpen(); }
+}
+
+// ------------------------------------------------------------------ push channel (/api/v1/ws)
+// Only a nudge: any push triggers a resync, so polling stays the source of truth and a blocked or
+// dropped socket just means updates arrive at the polling pace. One push carries data the page can't
+// poll for: pilot.route_changed (the new route after a lane detour), drawn on the map.
+var WS = { sock: null, timer: null, ping: null, fails: 0, nudge: null };
+var WS_PING_MS = 25000;       // keeps the tunnel from closing an idle socket
+var WS_RETRY_MAX_MS = 30000;
+function wsOpen() {
+  if (!S.token || WS.sock || WS.timer || !window.WebSocket) return;
+  var s;
+  try { s = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + API + '/ws?token=' + encodeURIComponent(S.token)); }
+  catch (e) { log('Push channel unavailable (' + e.message + ') - polling only'); return; }
+  WS.sock = s;
+  s.onopen = function () { if (WS.fails) log('Push channel back'); WS.fails = 0; WS.ping = setInterval(function () { try { s.send('ping'); } catch (e) { /* closing */ } }, WS_PING_MS); };
+  s.onmessage = function (ev) { var m; try { m = JSON.parse(ev.data); } catch (e) { return; } onPush(m); };
+  s.onclose = function (ev) {
+    clearInterval(WS.ping);
+    if (WS.sock === s) WS.sock = null;
+    if (!S.token) return;
+    WS.fails++;
+    var d = Math.min(WS_RETRY_MAX_MS, 2000 * Math.pow(2, Math.min(WS.fails - 1, 4)));
+    if (WS.fails === 1 || WS.fails % 10 === 0) log('Push channel closed (' + ev.code + '), retry in ' + Math.round(d / 1000) + ' s');
+    WS.timer = setTimeout(function () { WS.timer = null; wsOpen(); }, d);
+  };
+}
+function wsClose() {
+  clearTimeout(WS.timer); WS.timer = null; clearInterval(WS.ping);
+  var s = WS.sock; WS.sock = null;
+  if (s) { s.onclose = null; try { s.close(); } catch (e) { /* already closed */ } }
+}
+function onPush(m) {
+  if (!m || m.type === 'hello' || m.type === 'opportunities.updated') return;  // the 2 s rider loop covers the latter
+  if (m.type === 'pilot.route_changed') onRouteChanged(m);
+  if (m.type === 'intercept.offered') log('Push: new request (' + sid(m.intercept_id) + ')');
+  if (WS.nudge) return;
+  WS.nudge = setTimeout(function () { WS.nudge = null; quietResync(); }, 150);
 }
 function stopLoop(name) { var L = loops[name]; if (L) { L.stop = true; delete loops[name]; if (L.wake) L.wake(); } }
 function stopAllLoops() { Object.keys(loops).forEach(stopLoop); }
@@ -446,7 +526,10 @@ function onPos(p) {
   S.gpsErr = '';
   renderGpsChip();
   updateMap(first);
+  // Remembered (coarsely) so the next visit opens the map where you are, wherever that is.
+  if (first || fix.ts - (S.posSavedAt || 0) > 60000) { S.posSavedAt = fix.ts; store.set('hx_lastpos', fix.lat.toFixed(3) + ',' + fix.lng.toFixed(3)); }
   if (S.token && S.user && !S.placesNear) autoLoadPlaces();
+  if (onHome()) homeAuto();
 }
 function onPosErr(e) {
   var msg = e.code === 1 ? 'Location permission denied - allow location for this site (Chrome: lock icon > Permissions)'
@@ -555,6 +638,7 @@ function reconcile(st) {
   var ps = st.pilot_session;
   if (ps) {
     if (S.liveId !== ps.id) {
+      if (S.route && S.route.sid !== ps.id) S.route = null;
       S.liveId = ps.id; S.fixBuf = []; S.banner = null; S.lastStopped = null; S.burned = {};
       log('Pilot LIVE (session ' + sid(ps.id) + ') to ' + (ps.destination && ps.destination.name || 'pin') + ', seats ' + ps.seats_free + '/' + ps.seats_total + ', ' + ps.vehicle_type);
     }
@@ -562,7 +646,7 @@ function reconcile(st) {
     startLoop('popps', 3000, loadAhead);
   } else if (S.liveId) {
     stopLoop('pfix'); stopLoop('popps');
-    S.liveId = null; S.ahead = []; S.fixResp = null;
+    S.liveId = null; S.ahead = []; S.fixResp = null; S.route = null; store.del('hx_route');
     var carrying = st.ride && st.ride.role === 'pilot' && (st.ride.state === 'met' || st.ride.state === 'in_ride');
     if (S.endingOnPurpose) { log('Went offline (by you)'); S.endingOnPurpose = false; }
     else if (carrying) {
@@ -621,19 +705,21 @@ function reconcile(st) {
     if (S.banner && S.banner.tag === 'carry') S.banner = null;
     checkGoneRide(prev.id);
   } else if (!S.goneChecked) {
-    // After a reload: /me/state never returns an ended ride to the pilot (or a settled one to anyone),
-    // so look the last seen ride up once to bring the rating back.
+    // After a reload: /me/state never returns an ended ride to anyone, so look the last seen ride up
+    // once to bring the ride summary (and its optional rating) back.
     var last = store.get('hx_last_ride');
     if (last) checkGoneRide(last, true);
   }
   S.goneChecked = true;
+  if (S.banner && S.banner.tag === 'detour' && !(r && (r.state === 'confirmed' || r.state === 'at_point'))) S.banner = null;
+  if (S.me === null) loadMe();  // rate-limited inside
 
   if (ps || w) wakeOn(); else wakeOff();
 }
 
 async function onNewIntercept(it, me) {
   if (it.pilot_id !== me) { log('A pilot is being asked about you (offer ' + sid(it.id) + ')'); return; }
-  log('OFFER ' + sid(it.id) + ': "' + (it.announce || '') + '" ETA ' + fmtEta(it.eta_s_at_offer) + ', ' + fmtDist(it.along_m_at_offer) + ' ahead, by ' + it.initiator);
+  log('OFFER ' + sid(it.id) + ': "' + (it.announce || '') + '" ETA ' + fmtEta(it.eta_s_at_offer) + ', ' + fmtDist(it.along_m_at_offer) + ' ahead, by ' + it.initiator + (it.kind === 'pickup_detour' || it.detour_s ? ', ' + (it.kind || '') + ' +' + it.detour_s + ' s' : ''));
   vibrate([400, 150, 400]);
   speakOffer(it);
   // Bring the Accept button into view (after this resync has rendered the card): on a mounted phone
@@ -663,7 +749,7 @@ async function checkGoneRide(id, afterReload, tries) {
   try {
     var rv = await api('GET', '/rides/' + id);
     log('Ride ' + sid(id) + ' is now ' + rv.state + (rv.cancel_reason ? ' (' + rv.cancel_reason + ')' : '') + (rv.shared_distance_km !== undefined ? ', ' + rv.shared_distance_km + ' km' : '') + (afterReload ? ' (checked after reload)' : ''));
-    if ((rv.state === 'ended' || rv.state === 'settled') && !myRating(rv) && !S.rated[id]) {
+    if (isEnded(rv.state) && !myRating(rv) && !S.rated[id]) {
       var fresh = !S.post || S.post.id !== id;
       S.post = rv;
       renderAll();
@@ -674,24 +760,22 @@ async function checkGoneRide(id, afterReload, tries) {
       toast('Ride cancelled: ' + reasonText(rv.cancel_reason), 'err');
       speak('Ride cancelled');
     }
-    if (rv.state !== 'ended' || myRating(rv)) clearLastRide(id);
+    if (!isEnded(rv.state) || myRating(rv)) clearLastRide(id);
   } catch (e) {
     if (e.status === 404) clearLastRide(id);
     if (!e.handled) log('Could not load ride ' + sid(id) + ': ' + e.message);
-    // Without this lookup the pilot never sees the rating, so retry a lost network a few times.
+    // Without this lookup nobody sees the ride summary, so retry a lost network a few times.
     if (e.network && (tries || 0) < GONE_RIDE_RETRIES) setTimeout(function () { checkGoneRide(id, afterReload, (tries || 0) + 1); }, 5000);
   }
 }
-// The pilot's ride leaves /me/state the moment it ends (the rider's stays until settled), so the
-// pilot's rating sits in "Ride finished" instead of the ride card: call it out and bring it into view.
+// A ride leaves /me/state the moment it ends, for both people, so the summary and its optional rating
+// sit in "Ride finished": call it out and bring it into view. Nothing waits for the rating.
 function promptRating(rv) {
   var who = rv.peer && rv.peer.first_name || 'your ' + (rv.role === 'pilot' ? 'rider' : 'pilot');
-  log('Asked to rate ' + who + ' (ride ' + sid(rv.id) + ')');
-  if (rv.role === 'pilot') {  // the rider already saw the rating on the ride card; "when stopped" is driver wording
-    vibrate([200, 100, 200]);
-    speak('Ride ended. When you are stopped, please rate ' + who);
-  }
-  toast('Ride finished - please rate ' + who);
+  log('Ride ' + sid(rv.id) + ' finished, optional rating of ' + who + ' offered');
+  vibrate([200, 100, 200]);
+  if (rv.role === 'pilot') speak('Ride ended.');  // a driver never has to look at the phone for this
+  toast('Ride finished - rate ' + who + ' (optional)');
   var sec = $('secPost');
   try { sec.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) { sec.scrollIntoView(); }
 }
@@ -753,7 +837,7 @@ async function loadRiderOpps() {
   (d.opportunities || []).forEach(function (o) {
     now[o.pilot_session_id] = 1;
     S.pilotNames[o.pilot_session_id] = o.pilot && o.pilot.first_name;
-    if (!S.seenOpps[o.pilot_session_id]) log('Pilot ' + (o.pilot && o.pilot.first_name) + ' approaching: ETA ' + fmtEta(o.eta_s) + ', ' + fmtDist(o.along_m) + ' away (' + o.vehicle_type + ')');
+    if (!S.seenOpps[o.pilot_session_id]) log('Pilot ' + (o.pilot && o.pilot.first_name) + ' approaching: ETA ' + fmtEta(o.eta_s) + ', ' + fmtDist(o.along_m) + ' away (' + o.vehicle_type + (o.kind === 'pickup_detour' ? ', into your lane +' + o.detour_s + ' s' : '') + ')');
     if (o.offer_state && !(S.seenOpps[o.pilot_session_id] || {}).offer_state) log('Pilot ' + (o.pilot && o.pilot.first_name) + ' is being asked');
     S.seenOpps[o.pilot_session_id] = { offer_state: o.offer_state };
   });
@@ -768,8 +852,8 @@ async function loadRiderOpps() {
 
 // ------------------------------------------------------------------ places / destination
 // Automatic loads back off after a failure (5 s, 10 s, ... up to 60 s); "Refresh list" calls loadPlaces directly.
-// Places are listed only around a GPS fix: without one the server returns every city's places in one
-// mixed list (Dehradun next to Gurugram), which is no use as a destination picker.
+// Places are listed only around a GPS fix: without one the server returns only its built-in test
+// places, which may be nowhere near you.
 function autoLoadPlaces() {
   if (S.placesBusy || Date.now() < S.placesRetryAt) return;
   loadPlaces();
@@ -794,9 +878,212 @@ async function loadPlaces() {
   } finally { S.placesBusy = false; }
 }
 function destBody() { return { lat: +S.dest.lat.toFixed(7), lng: +S.dest.lng.toFixed(7), name: String(S.dest.name || 'Pin').slice(0, 120) }; }
+function destKey(d) { return d ? d.lat.toFixed(5) + ',' + d.lng.toFixed(5) : ''; }
+// d = {lat, lng, name, saved?}. A pick from the lists brings the Go Live / Get a ride button into view.
 function setDest(d, why) {
-  S.dest = d; S.options = null;
+  S.dest = d; S.options = null; S.planKey = ''; S.planErr = ''; S.planRetryAt = 0;
   log('Destination: ' + d.name + ' (' + d.lat.toFixed(5) + ', ' + d.lng.toFixed(5) + ')' + (why ? ' ' + why : ''));
+  renderAll();
+  if (why !== '(map tap)') setTimeout(function () {
+    var b = $(S.role === 'pilot' ? 'btnGoLive' : 'btnGetRide');
+    try { b.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) { b.scrollIntoView(); }
+  }, 0);
+}
+function onHome() { var st = S.st; return !!(S.token && st && !st.ride && !st.pilot_session && !st.rider_wait && S.user && (S.user.name || '').trim()); }
+// Everything the home screen fetches by itself: each loader decides whether it is due.
+function homeAuto() { loadSuggestions(); loadHere(); if (S.role === 'rider') autoPlan(); }
+
+// One-tap destination chips (saved places and learned habits), refreshed on role change, every
+// SUGGEST_EVERY_MS and after moving SUGGEST_MOVE_M. Without a fix only saved places come back.
+async function loadSuggestions(force) {
+  if (S.sugBusy || !S.role) return;
+  var key = S.role + (S.pos ? '' : '|nopos');
+  var moved = S.pos && S.sugPos ? distM(S.pos, S.sugPos) : 0;
+  if (!force && key === S.sugKey && Date.now() - S.sugAt < SUGGEST_EVERY_MS && moved < SUGGEST_MOVE_M) return;
+  S.sugBusy = true; S.sugKey = key; S.sugAt = Date.now();
+  try {
+    var q = '?role=' + S.role + '&limit=5' + (S.pos ? '&lat=' + S.pos.lat.toFixed(6) + '&lng=' + S.pos.lng.toFixed(6) : '');
+    var d = await api('GET', '/me/suggestions' + q, undefined, 8000);
+    S.sugs = d.suggestions || [];
+    S.sugPos = S.pos ? { lat: S.pos.lat, lng: S.pos.lng } : null;
+    if (S.sugs.length) log('Suggestions: ' + S.sugs.map(function (s) { return s.name; }).join(', '));
+    renderAll();
+  } catch (e) {
+    S.sugAt = Date.now() - SUGGEST_EVERY_MS + 30000;  // try again in 30 s
+    if (!e.handled) log(errLine('suggestions', e));
+  } finally { S.sugBusy = false; }
+}
+// "Where you are", shown on the rider's pickup line. Re-labelled after moving HERE_MOVE_M.
+async function loadHere() {
+  if (S.hereBusy || !S.pos || (S.herePos && distM(S.pos, S.herePos) < HERE_MOVE_M)) return;
+  S.hereBusy = true; S.herePos = { lat: S.pos.lat, lng: S.pos.lng };
+  try {
+    var d = await api('GET', '/places/reverse?lat=' + S.pos.lat.toFixed(6) + '&lng=' + S.pos.lng.toFixed(6), undefined, 8000);
+    S.here = d.label || null;
+    renderAll();
+  } catch (e) { if (!e.handled) log(errLine('where you are', e)); } finally { S.hereBusy = false; }  // retried after moving
+}
+// Search anywhere (saved, Mappls, known places), SEARCH_DEBOUNCE_MS after the last keystroke.
+// Only the newest answer is shown, so a slow reply never overwrites a newer one.
+function onSearchInput() {
+  var q = $('placeFilter').value.trim();
+  clearTimeout(S.srchTimer);
+  S.srch.q = q; S.srch.err = '';
+  if (!q) { S.srch.items = null; S.srch.seq++; S.srch.busy = false; renderHome(); return; }
+  S.srch.busy = true; renderHome();
+  S.srchTimer = setTimeout(function () { runSearch(q); }, SEARCH_DEBOUNCE_MS);
+}
+async function runSearch(q) {
+  var seq = ++S.srch.seq;
+  try {
+    var d = await api('GET', '/places/search?q=' + encodeURIComponent(q.slice(0, 80)) + (S.pos ? '&lat=' + S.pos.lat.toFixed(6) + '&lng=' + S.pos.lng.toFixed(6) : ''), undefined, 8000);
+    if (seq !== S.srch.seq) return;
+    S.srch.items = Array.isArray(d) ? d : [];
+  } catch (e) {
+    if (seq !== S.srch.seq) return;
+    S.srch.items = []; S.srch.err = e.message;
+    if (!e.handled) log(errLine('search', e));
+  }
+  S.srch.busy = false;
+  renderHome();
+}
+// The rider's pickup options are fetched as soon as the destination is known, so "Get a ride" is one
+// request. options[0] is always where the rider is (inside a lane too); the rest are opt-in.
+function planFresh() {
+  return !!(S.options && S.options.length && S.planKey === destKey(S.dest) && Date.now() - S.planAt < PLAN_FRESH_MS &&
+    S.pos && S.planPos && distM(S.pos, S.planPos) < PLAN_MOVE_M);
+}
+function autoPlan() {
+  if (!S.dest || !freshPos() || S.planBusy || planFresh() || Date.now() < S.planRetryAt) return;
+  planPickup();
+}
+async function planPickup() {
+  var key = destKey(S.dest);
+  S.planBusy = true; S.planErr = '';
+  var from = { lat: S.pos.lat, lng: S.pos.lng };
+  try {
+    var d = await api('POST', '/rider/plans', { location: here(), destination: destBody() }, 15000);
+    if (key !== destKey(S.dest) || S.role !== 'rider') return;  // destination or role changed meanwhile
+    S.options = d.options || []; S.planKey = key; S.planAt = Date.now(); S.planPos = from; S.planRetryAt = 0;
+    log('Plan: ' + S.options.map(function (o) {
+      return (o.pickup.name || '?') + (o.in_lane ? ' [lane]' : '') + ' walk ' + fmtEta(o.walk_s) + (o.live_supply ? ' / ' + o.live_supply.pilots_approaching + ' pilot(s)' : ' / no pilots');
+    }).join('; '));
+  } catch (e) {
+    S.planErr = e.network ? '' : e.message;
+    S.planRetryAt = Date.now() + (e.network ? 5000 : 30000);
+    if (!e.handled) log(errLine('plan', e));
+  } finally { S.planBusy = false; renderAll(); }
+}
+async function savePlace(label) {
+  if (!S.dest) return;
+  if (!label) { label = (window.prompt('Name this place (for example Gym, Mum\'s place)') || '').trim().slice(0, 40); if (!label) return; }
+  var d = S.dest;
+  await act(null, 'save place', async function () {
+    var p = await api('POST', '/me/places', { label: label, lat: +d.lat.toFixed(7), lng: +d.lng.toFixed(7), name: String(d.name || label).slice(0, 120), address: d.address ? String(d.address).slice(0, 300) : null });
+    log('Saved place ' + p.label + ': ' + p.name);
+    toast('Saved as ' + p.label);
+    if (S.dest === d) d.saved = p.label;
+    S.saved = null; loadSuggestions(true); renderAll();
+  }, function (e) {
+    if (e.code === 'too_many_places') { toast('You have 20 saved places - delete one in Settings first', 'err'); return true; }
+    if (e.code === 'label_taken') { toast('That name is already used for another place', 'err'); return true; }
+    return false;
+  });
+}
+
+// ------------------------------------------------------------------ consent + my data
+async function loadMe() {
+  if (!S.token || Date.now() - S.meAt < 30000) return;
+  S.meAt = Date.now();
+  try { S.me = await api('GET', '/me', undefined, 8000); renderAll(); } catch (e) { if (!e.handled) log(errLine('me', e)); }
+}
+// Before the first Go Live / Ready the user has answered the one-line notice (the server records
+// trips and GPS trails only after an explicit yes). If /me never loaded, nothing is blocked.
+function consentOk() {
+  if (!S.me || S.me.data_consent !== null) return true;
+  toast('One tap first: OK or No thanks for your trip data', 'err');
+  var sec = $('secConsent');
+  try { sec.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) { sec.scrollIntoView(); }
+  return false;
+}
+async function setConsent(btn, yes) {
+  await act(btn, 'data consent', async function () {
+    S.me = await api('PATCH', '/me', { data_consent: yes });
+    log('Data consent: ' + (yes ? 'accepted' : 'declined'));
+    toast(yes ? 'Thanks - your trips help find rides faster' : "OK - your trips and GPS trail won't be kept");
+    renderAll();
+  });
+}
+async function loadSettings() {
+  try {
+    var r = await Promise.all([api('GET', '/me/places'), api('GET', '/me/trips?limit=5')]);
+    S.saved = r[0].places || []; S.trips = r[1].trips || [];
+  } catch (e) { if (!e.handled) { log(errLine('settings', e)); toast(e.message, 'err'); } }
+  renderSettings();
+}
+async function deletePlace(btn, p) {
+  if (!window.confirm('Delete saved place ' + p.label + '?')) return;
+  await act(btn, 'delete place', async function () {
+    await api('DELETE', '/me/places/' + p.id);
+    log('Deleted saved place ' + p.label);
+    S.saved = (S.saved || []).filter(function (x) { return x.id !== p.id; });
+    loadSuggestions(true); renderSettings();
+  }, function (e) { if (e.status === 404) { S.saved = null; loadSettings(); return true; } return false; });
+}
+async function deleteMyData(btn) {
+  if (!window.confirm('Delete your trip history, GPS trail and saved places?')) return;
+  await act(btn, 'delete my data', async function () {
+    var r = await api('DELETE', '/me/data', undefined, 20000);
+    var n = r.deleted || {};
+    log('Deleted my data: ' + JSON.stringify(n));
+    toast('Deleted ' + (n.trips || 0) + ' trips, ' + (n.location_trails || 0) + ' GPS points, ' + (n.saved_places || 0) + ' saved places');
+    S.saved = []; S.trips = []; S.sugs = []; S.sugKey = '';
+    if (S.dest) S.dest.saved = null;
+    loadSuggestions(true); renderSettings(); renderAll();
+  });
+}
+function renderSettings() {
+  var c = S.me ? S.me.data_consent : null;
+  $('consentNow').textContent = c === true ? 'Your trips and GPS trail are kept for 180 days to find you rides faster.'
+    : c === false ? "Your trips and GPS trail are not kept." : 'You have not answered the data question yet.';
+  $('btnConsentToggle').textContent = c === true ? 'Stop keeping my trips' : 'Keep my trips (faster suggestions)';
+  var box = $('savedList');
+  box.textContent = '';
+  if (!S.saved) box.appendChild(el('p', { cls: 'mut', text: 'Loading…' }));
+  else if (!S.saved.length) box.appendChild(el('p', { cls: 'mut', text: 'None yet. Choose a destination and tap "Save as".' }));
+  (S.saved || []).forEach(function (p) {
+    box.appendChild(el('div', { cls: 'item' }, [el('span', null, [p.label, el('small', { text: p.name || '' })]),
+      el('button', { cls: 'link bad', type: 'button', onclick: function (ev) { deletePlace(ev.currentTarget, p); } }, ['Delete'])]));
+  });
+  var tl = $('tripList');
+  tl.textContent = '';
+  if (S.trips && !S.trips.length) tl.appendChild(el('p', { cls: 'mut', text: 'No trips kept.' }));
+  (S.trips || []).forEach(function (t) {
+    var when = localOf(t.started_at);
+    tl.appendChild(el('p', { cls: 'mut', text: (when ? new Date(when).toLocaleDateString() + ' · ' : '') + (t.role === 'pilot' ? 'Drove' : 'Rode') + ' to ' +
+      (t.destination && t.destination.name || 'a pin') + ' · ' + String(t.outcome || 'open').replace(/_/g, ' ') + (t.shared_distance_m ? ' · ' + fmtDist(t.shared_distance_m) + ' shared' : '') }));
+  });
+}
+
+// ------------------------------------------------------------------ pilot route line
+// The route comes with Go Live and with pilot.route_changed (after a lane detour is accepted). Kept per
+// session + version so a reload still draws it; a version the page never received (the server rerouted
+// after a wrong turn) hides the line instead of showing a stale one.
+function setRoute(sessionId, version, doc, why) {
+  if (!doc || !doc.coords || !doc.coords.length) return;
+  S.route = { sid: sessionId, v: version || 1, coords: doc.coords };
+  store.set('hx_route', JSON.stringify(S.route));
+  log('Route v' + S.route.v + ' drawn (' + doc.coords.length + ' points' + (why ? ', ' + why : '') + ')');
+  updateMap(false);
+}
+function onRouteChanged(m) {
+  if (!S.liveId || !m.route) return;
+  setRoute(S.liveId, m.route_version, m.route, m.reason || 'changed');
+  if (m.reason === 'detour') {
+    setBanner('ok', 'New route through the rider\'s lane is on the map. Follow it to the pickup.', 'detour');
+    vibrate([200]);
+    speak('Route changed. Follow the new route to the pickup.');
+  }
   renderAll();
 }
 
@@ -822,13 +1109,17 @@ async function doLogin(btn) {
 function afterLogin() {
   startGps();
   startLoop('state', function () { return isActive() ? 2000 : 8000; }, resync);
+  S.meAt = 0; loadMe();
+  wsOpen();
   renderAll();
 }
 function logout(msg) {
-  stopAllLoops(); wakeOff();
-  store.del('hx_token');
+  stopAllLoops(); wakeOff(); wsClose();
+  store.del('hx_token'); store.del('hx_route');
   S.token = null; S.user = null; S.st = null; S.liveId = null; S.waitId = null; S.lastRide = null; S.post = null;
   S.seenIts = {}; S.places = []; S.placesNear = false; S.options = null; S.ahead = []; S.riderOpps = null;
+  S.me = null; S.sugs = []; S.sugKey = ''; S.saved = null; S.trips = null; S.route = null; S.dest = null; S.here = null; S.herePos = null;
+  $('setbox').open = false;
   if (msg) { toast(msg, 'err'); log(msg); } else log('Logged out');
   renderAll();
 }
@@ -847,6 +1138,7 @@ async function saveProfile(btn) {
 async function goLive(btn) {
   if (!S.dest) { toast('Pick a destination first', 'err'); return; }
   if (!freshPos()) { toast('Waiting for GPS - step outside for a few seconds', 'err'); return; }
+  if (!consentOk()) return;
   if (S.pos.acc > 50) toast('GPS is weak (+/-' + Math.round(S.pos.acc) + ' m) - it may take a moment to track you');
   var body = { location: here(), destination: destBody(), seats: +$('seats').value, vehicle_type: S.vehicle, wait_window_s: 0 };
   wakeOn(true);  // user gesture: the best moment to ask for the screen wake lock
@@ -854,6 +1146,7 @@ async function goLive(btn) {
     var s = await api('POST', '/pilot/sessions', body, 15000);
     log('Go Live OK: session ' + sid(s.id) + ' route v' + s.route_version + ' from +/-' + Math.round(S.pos.acc) + ' m');
     S.banner = null;
+    setRoute(s.id, s.route_version, s.route, 'go live');
     await resync(true);
   }, function (e) {
     if (e.code === 'profile_incomplete') { S.user.name = ''; renderAll(); }
@@ -879,6 +1172,7 @@ async function acceptOffer(btn, it) {
     await resync(true);
   }, function (e) {
     if (e.code === 'moving') { toast('Pull over first - you must be stopped to accept', 'err'); speak('Pull over first'); return true; }
+    if (e.code === 'busy') { toast(e.message, 'err'); return true; }  // a lane detour while a rider is already on the way
     // The server only looks up this pilot's own offers, so "(confirmed)" means our accept already landed.
     if (/\(confirmed\)/.test(e.message)) return alreadyDone(e, ['not_open'], 'Already accepted');
     return false;
@@ -908,26 +1202,20 @@ async function offerLift(btn, o) {
     return false;
   });
 }
-async function findPickup(btn) {
+// "Get a ride": one request. Without a chosen option the pickup is where you are: the prefetched
+// options[0] when still fresh, otherwise the server plans it itself (the same first option).
+async function getRide(btn, o) {
   if (!S.dest) { toast('Pick a destination first', 'err'); return; }
   if (!freshPos()) { toast('Waiting for GPS - step outside for a few seconds', 'err'); return; }
-  await act(btn, 'plan', async function () {
-    var d = await api('POST', '/rider/plans', { location: here(), destination: destBody() }, 15000);
-    S.options = d.options || [];
-    log('Plan: ' + S.options.length + ' pickup option(s): ' + S.options.map(function (o) {
-      return (o.pickup.name || '?') + ' walk ' + fmtEta(o.walk_s) + (o.live_supply ? ' / ' + o.live_supply.pilots_approaching + ' pilot(s)' : ' / no pilots');
-    }).join('; '));
-    renderAll();
-  });
-}
-async function chooseOption(btn, o) {
-  if (!freshPos()) { toast('Waiting for GPS', 'err'); return; }
+  if (!consentOk()) return;
+  if (!o && planFresh()) o = S.options[0];
+  var body = { location: here(), destination: destBody() };
   // The server rounds bearings to 0.1 deg, so 359.96 comes back as 360.0, which /rider/waits rejects (lt=360).
-  var pickup = { lat: o.pickup.lat, lng: o.pickup.lng, bearing: (+o.pickup.bearing) % 360, road_id: o.pickup.road_id || null, name: o.pickup.name ? String(o.pickup.name).slice(0, 120) : null };
+  if (o) body.pickup = { lat: o.pickup.lat, lng: o.pickup.lng, bearing: (+o.pickup.bearing) % 360, road_id: o.pickup.road_id || null, name: o.pickup.name ? String(o.pickup.name).slice(0, 120) : null };
   await act(btn, 'ready for pickup', async function () {
-    var w = await api('POST', '/rider/waits', { location: here(), destination: destBody(), pickup: pickup }, 15000);
-    log('Ready for pickup: wait ' + sid(w.id) + ' at ' + (w.pickup && w.pickup.name) + ', walk ' + fmtEta(w.walk_s));
-    S.options = null; S.banner = null;
+    var w = await api('POST', '/rider/waits', body, 15000);
+    log('Ready for pickup: wait ' + sid(w.id) + ' at ' + (w.pickup && w.pickup.name) + ', walk ' + fmtEta(w.walk_s) + (o ? '' : ' (server-planned)'));
+    S.options = null; S.planKey = ''; S.banner = null;
     await resync(true);
   }, function (e) { return alreadyDone(e, ['already_waiting'], "You're already waiting"); });
 }
@@ -980,15 +1268,17 @@ async function rideEvent(btn, type, extra) {
 // ------------------------------------------------------------------ keyed lists (tap-safe re-render)
 function keyedList(box, items, keyFn, create, update) {
   var map = box._k || (box._k = {});
-  var seen = {};
-  items.forEach(function (it, i) {
+  var seen = {}, i = 0;
+  items.forEach(function (it) {
     var k = keyFn(it);
+    if (seen[k]) return;  // a duplicate (e.g. the same place from two search sources) is shown once
     seen[k] = 1;
     var ent = map[k];
     if (!ent) { ent = map[k] = create(it); }
     ent.it = it;
     update(ent, it);
     if (box.children[i] !== ent.node) box.insertBefore(ent.node, box.children[i] || null);
+    i++;
   });
   Object.keys(map).forEach(function (k) { if (!seen[k]) { box.removeChild(map[k].node); delete map[k]; } });
 }
@@ -1005,6 +1295,8 @@ function renderAll() {
   var st = logged && !needProfile ? S.st : null;
   var ride = st && st.ride, ps = st && st.pilot_session, w = st && st.rider_wait;
   var home = !!st && !ride && !ps && !w;
+  show('secConsent', !!(st && S.me && S.me.data_consent === null));
+  show('setbox', logged);
   show('secPost', !!(st && S.post && !ride));
   show('secRide', !!ride);
   show('secPilot', !!ps);
@@ -1026,6 +1318,7 @@ function renderAll() {
   if (w && w.state === 'ready' && !ride) renderRiderWait(w);
   if (home) {
     if (!S.placesNear && S.pos) autoLoadPlaces();
+    homeAuto();
     renderHome();
   }
   updateMap(false);
@@ -1039,34 +1332,72 @@ function renderHome() {
   show('homeRider', S.role === 'rider');
   show('voiceHint', !S.voice && !!window.speechSynthesis);
   $('destNow').textContent = S.dest ? 'To: ' + S.dest.name : 'Choose a destination below';
+  show('saveRow', !!(S.dest && !S.dest.saved));
   Array.prototype.forEach.call($('vehSeg').children, function (bt) { bt.className = bt.getAttribute('data-v') === S.vehicle ? 'on' : ''; });
-  var f = $('placeFilter').value.trim().toLowerCase();
-  var items = S.places.filter(function (p) { return !f || p.name.toLowerCase().indexOf(f) >= 0; });
+  var dk = destKey(S.dest);
+  // One-tap chips: saved places and habits ("Weekday morning from Home").
+  keyedList($('sugList'), S.sugs, function (s) { return s.name + '|' + s.lat + '|' + s.lng; }, function () {
+    var ent = { a: el('b'), z: el('small') };
+    ent.node = el('button', { cls: 'sug', type: 'button', onclick: function () {
+      var s = ent.it;
+      setDest({ lat: s.lat, lng: s.lng, name: s.place_name || s.name, saved: s.source === 'saved' ? (s.label || s.name) : null }, '(suggestion: ' + (s.reason || s.source) + ')');
+    } }, [ent.a, ent.z]);
+    return ent;
+  }, function (ent, s) {
+    ent.a.textContent = s.name;
+    ent.z.textContent = s.reason || '';
+    ent.node.className = 'sug' + (dk === destKey(s) ? ' sel' : '');
+  });
+  // Search results while there is a query, otherwise known places near you.
+  var searching = !!S.srch.q;
+  var items = searching ? (S.srch.items || []) : S.places;
   show('placesEmpty', !items.length);
-  $('placesEmpty').textContent = S.pos ? 'No known places nearby. Tap the map to drop a pin.' : 'Waiting for GPS to list places near you. You can also tap the map to drop a pin.';
-  keyedList($('placesList'), items, function (p) { return p.name + '|' + p.lat + '|' + p.lng; }, function () {
+  $('placesEmpty').textContent = searching ? (S.srch.busy ? 'Searching…' : S.srch.err ? 'Search failed: ' + S.srch.err : 'Nothing found. Try another name, or tap the map.')
+    : S.pos ? 'No known places nearby. Search above or tap the map.' : 'Waiting for GPS to list places near you. You can search or tap the map.';
+  keyedList($('placesList'), items, function (p) { return (p.source || '') + '|' + p.name + '|' + p.lat + '|' + p.lng; }, function () {
     var a = el('span'), z = el('span');
     var ent = {};
-    ent.node = el('button', { cls: 'item', type: 'button', onclick: function () { setDest({ lat: ent.it.lat, lng: ent.it.lng, name: ent.it.name }); } }, [a, z]);
+    ent.node = el('button', { cls: 'item', type: 'button', onclick: function () {
+      var p = ent.it;
+      setDest({ lat: p.lat, lng: p.lng, name: p.name, address: p.address || null, saved: p.source === 'saved' ? p.name : null }, p.source ? '(search: ' + p.source + ')' : '(nearby)');
+    } }, [a, z]);
     ent.a = a; ent.z = z;
     return ent;
   }, function (ent, p) {
     ent.a.textContent = p.name;
-    ent.z.textContent = p.distance_m !== undefined ? fmtDist(p.distance_m) : '';
-    ent.node.className = 'item' + (S.dest && S.dest.name === p.name && S.dest.lat === p.lat ? ' sel' : '');
+    if (p.address) ent.a.appendChild(el('small', { text: p.address }));
+    ent.z.textContent = p.distance_m !== undefined && p.distance_m !== null ? fmtDist(p.distance_m) : '';
+    ent.node.className = 'item' + (dk === destKey(p) ? ' sel' : '');
   });
-  var opts = S.role === 'rider' && S.options ? S.options : [];
+  var name = S.dest ? String(S.dest.name || 'pin') : '';
+  $('btnGoLive').textContent = S.dest ? 'Go Live to ' + (name.length > 28 ? name.slice(0, 27) + '…' : name) : 'Go Live (choose a destination)';
+  if (S.role !== 'rider') return;
+  // Rider: the pickup is where you are (inside a lane too). Other points are opt-in alternatives.
+  var fresh = planFresh(), first = fresh ? S.options[0] : null;
+  var hereTxt = S.here ? 'where you are (' + S.here + ')' : 'where you are';
+  $('pickupNow').textContent = 'Pickup: ' + (first ? first.pickup.name || hereTxt : hereTxt);
+  $('supplyNow').textContent = !S.dest ? 'Choose where you are going.' : !S.pos ? 'Waiting for GPS…'
+    : first ? (first.in_lane ? 'You are in a lane: pilots nearby come in to you. ' : '') + supplyText(first)
+    : S.planBusy ? 'Checking pilots near you…' : '';
+  $('btnGetRide').textContent = S.dest ? 'Get a ride' : 'Get a ride (choose a destination)';
+  var opts = fresh ? S.options.slice(1) : [];
+  show('optHead', opts.length > 0);
   keyedList($('optList'), opts, function (o) { return o.pickup.lat + ',' + o.pickup.lng + ',' + o.pickup.bearing; }, function () {
     var ent = {};
     ent.t = el('div', { cls: 'big' }); ent.m = el('p', { cls: 'mut' }); ent.s = el('p');
-    ent.node = el('div', { cls: 'card' }, [ent.t, ent.m, ent.s, el('button', { cls: 'okb wide', type: 'button', onclick: function (ev) { chooseOption(ev.currentTarget, ent.it); } }, ['Wait here'])]);
+    ent.node = el('div', { cls: 'card' }, [ent.t, ent.m, ent.s, el('button', { cls: 'wide', type: 'button', onclick: function (ev) { getRide(ev.currentTarget, ent.it); } }, ['Wait here instead'])]);
     return ent;
   }, function (ent, o) {
     ent.t.textContent = o.pickup.name || 'Pickup point';
-    ent.m.textContent = 'Walk ' + fmtEta(o.walk_s) + (o.other_side ? ' · cross the road' : '') + (o.kind === 'named' ? ' · known place' : '');
-    ent.s.textContent = o.live_supply ? o.live_supply.pilots_approaching + ' pilot(s) heading your way, next in ' + fmtEta(o.live_supply.next_eta_s) : 'No pilots heading this way right now';
+    ent.m.textContent = o.note || ('Walk ' + fmtEta(o.walk_s) + (o.other_side ? ' · cross the road' : '') + (o.kind === 'named' ? ' · known place' : ''));
+    ent.s.textContent = supplyText(o);
   });
-  show('optEmpty', !!(S.options && !opts.length && S.role === 'rider'));
+  show('optEmpty', !!S.planErr);
+  $('optEmpty').textContent = S.planErr;
+}
+function supplyText(o) {
+  var ls = o.live_supply;
+  return ls ? ls.pilots_approaching + ' pilot(s) heading your way, next in ' + fmtEta(ls.next_eta_s) : 'No pilots heading this way right now - wait and one may come.';
 }
 
 function renderPilotStatus() {
@@ -1077,6 +1408,13 @@ function renderPilotStatus() {
   else { m.className = 'badge'; m.textContent = 'MOVING'; }
   show('pGpsWeak', !!(r && r.gps_weak));
   $('pilotKv').textContent = r ? 'progress ' + r.progress_m + ' m · route v' + r.route_version + ' · prompt ' + (r.prompt_intercept_id ? sid(r.prompt_intercept_id) : '-') : '';
+}
+function extraText(s) { return s < 45 ? 'under a minute' : 'about ' + Math.max(1, Math.round(s / 60)) + ' min'; }
+// Pilot-side label for an offer or a rider ahead that costs a short detour into a lane (max 3 min).
+function detourText(x) {
+  if (!x || !(x.detour_s > 0) && x.kind !== 'pickup_detour') return '';
+  var off = x.off_route_m || x.pickup_off_m;
+  return (x.kind === 'pickup_detour' ? 'Lane pickup' + (off ? ', ' + fmtDist(off) + ' off your route' : '') : 'Drop-off in their lane') + ' · adds ' + extraText(x.detour_s || 0);
 }
 function renderPilot(ps) {
   $('pTitle').textContent = 'LIVE to ' + (ps.destination && ps.destination.name || 'your pin');
@@ -1090,9 +1428,9 @@ function renderPilot(ps) {
   (S.ahead || []).forEach(function (o) { aheadBy[o.wait_id] = o; });
   keyedList($('offerBox'), offers, function (it) { return it.id; }, function () {
     var ent = {};
-    ent.t = el('div', { cls: 'big' }); ent.w = el('p'); ent.d = el('p', { cls: 'big' }); ent.cd = el('span', { cls: 'cd' });
+    ent.t = el('div', { cls: 'big' }); ent.k = el('p', { cls: 'badge warn' }); ent.an = el('p'); ent.w = el('p'); ent.d = el('p', { cls: 'big' }); ent.cd = el('span', { cls: 'cd' });
     ent.h = el('p', { cls: 'mut' });
-    ent.node = el('div', { cls: 'card offer' }, [ent.t, ent.w, ent.d, el('p', { cls: 'mut' }, ['Answer within ', ent.cd]), ent.h,
+    ent.node = el('div', { cls: 'card offer' }, [ent.t, ent.k, ent.an, ent.w, ent.d, el('p', { cls: 'mut' }, ['Answer within ', ent.cd]), ent.h,
       el('div', { cls: 'row' }, [
         el('button', { cls: 'okb', type: 'button', onclick: function (ev) { acceptOffer(ev.currentTarget, ent.it); } }, ['Accept']),
         el('button', { cls: 'bad', type: 'button', onclick: function (ev) { declineOffer(ev.currentTarget, ent.it); } }, ['Decline'])])]);
@@ -1101,10 +1439,14 @@ function renderPilot(ps) {
     var card = S.itCards[it.id] || {};
     var live = aheadBy[it.wait_id];
     ent.t.textContent = (card.first_name || 'A rider') + ' is waiting' + (it.initiator === 'rider' ? ' and asked you' : '');
+    ent.k.hidden = !detourText(it);
+    ent.k.textContent = detourText(it);
+    ent.an.textContent = it.announce || '';  // the server's sentence, as read out by voice
     ent.w.textContent = 'Pickup: ' + (it.pickup && it.pickup.name || 'on your route');
     ent.d.textContent = live ? fmtDist(live.along_m) + ' ahead · ETA ' + fmtEta(live.eta_s) : fmtDist(it.along_m_at_offer) + ' ahead · ETA ' + fmtEta(it.eta_s_at_offer) + ' (when asked)';
     ent.cd.setAttribute('data-until', String(localOf(it.deadline_at) || 0));
-    ent.h.textContent = S.fixResp && S.fixResp.stopped ? 'You are stopped: you can accept.' : 'Pull over safely before you tap Accept.';
+    ent.h.textContent = (S.fixResp && S.fixResp.stopped ? 'You are stopped: you can accept.' : 'Pull over safely before you tap Accept.') +
+      (it.kind === 'pickup_detour' ? ' Accept before you reach the turn into the lane.' : '');
   });
   var offerByWait = {};
   offers.forEach(function (it) { offerByWait[it.wait_id] = it; });
@@ -1123,7 +1465,7 @@ function renderPilot(ps) {
     return ent;
   }, function (ent, o) {
     ent.t.textContent = (o.pickup && o.pickup.name || 'Rider') + ' · ' + fmtDist(o.along_m);
-    ent.m.textContent = 'ETA ' + fmtEta(o.eta_s) + (o.destination_name ? ' · going to ' + o.destination_name : '') + (o.rider_walk_s ? ' · rider ' + fmtEta(o.rider_walk_s) + ' walk from pickup' : '');
+    ent.m.textContent = (detourText(o) ? detourText(o) + ' · ' : '') + 'ETA ' + fmtEta(o.eta_s) + (o.destination_name ? ' · going to ' + o.destination_name : '') + (o.rider_walk_s ? ' · rider ' + fmtEta(o.rider_walk_s) + ' walk from pickup' : '');
     var burned = !offerByWait[o.wait_id] && S.burned[o.wait_id];
     ent.btn.hidden = !!burned;
     ent.btn.textContent = offerByWait[o.wait_id] ? 'Accept (this rider is asking you, see above)' : 'Offer lift';
@@ -1152,7 +1494,8 @@ function renderRiderWait(w) {
   }, function (ent, o) {
     var p = o.pilot || {};
     ent.t.textContent = (p.first_name || 'Pilot') + ' · ' + (o.vehicle_type || '') + (p.rating ? ' · ' + p.rating + '★' : '');
-    ent.m.textContent = 'ETA ' + fmtEta(o.eta_s) + ' · ' + fmtDist(o.along_m) + ' away · takes you ' + o.takes_you_pct + '% · ' + o.seats_free + ' seat(s)';
+    ent.m.textContent = (o.kind === 'pickup_detour' ? 'Coming into your lane · ' : '') + 'ETA ' + fmtEta(o.eta_s) + ' · ' + fmtDist(o.along_m) + ' away · takes you ' + o.takes_you_pct + '%' +
+      (o.drops_in_your_lane ? ' · drops you in your lane' : '') + ' · ' + o.seats_free + ' seat(s)';
     ent.b.hidden = o.offer_state !== 'offered';
     ent.btn.hidden = o.offer_state === 'offered';
   });
@@ -1203,71 +1546,36 @@ function renderRide(r) {
   show('btnEnd', r.state === 'in_ride');
   show('btnPilotCancel', isP && pre);
 
-  var cb = $('contribBox');
-  if (!isP && r.state === 'ended' && r.contribution && r.contribution.status === 'pending') buildContribution(cb, r);
-  else if (cb._rid) { cb._rid = null; cb.textContent = ''; }
-  var rb = $('rideRate');
-  if ((r.state === 'ended' || r.state === 'settled') && !myRating(r) && !S.rated[r.id]) buildRating(rb, r);
-  else if (rb._rid) { rb._rid = null; rb.textContent = ''; }
   $('rideKv').textContent = 'ride ' + sid(r.id) + ' · ' + r.state + (r.free_cancel_until ? ' · free cancel until ' + new Date(localOf(r.free_cancel_until)).toTimeString().slice(0, 8) : '');
 }
+// After End: a short summary (who, distance, time) and an optional one-tap rating. Nothing waits for it.
 function renderPost() {
   var r = S.post;
-  var c = r.contribution || {};
+  var t0 = localOf(r.in_ride_at), t1 = localOf(r.ended_at);
   $('postInfo').textContent = 'Ride with ' + (r.peer && r.peer.first_name || '?') + ' · ' + (r.shared_distance_km || 0) + ' km' +
-    (c.status && c.status !== 'pending' ? ' · contribution ' + c.status + (c.amount ? ' ₹' + c.amount : '') : '');
+    (t0 && t1 && t1 > t0 ? ' · ' + fmtMins(t1 - t0) : '');
   buildRating($('postRate'), r);
 }
-function buildContribution(box, r) {
-  if (box._rid === r.id) return;
-  box._rid = r.id;
-  box.textContent = '';
-  var method = 'upi';
-  var sug = r.contribution.suggested || 0;
-  var amt = el('input', { type: 'number', inputmode: 'numeric', min: '0', max: '2000', step: '1', value: String(sug) });
-  var segBtns = ['upi', 'cash', 'waived'].map(function (m) {
-    return el('button', { type: 'button', 'data-m': m, onclick: function () { method = m; if (m === 'waived') amt.value = '0'; paint(); } }, [m === 'upi' ? 'UPI' : m === 'cash' ? 'Cash' : 'Waive']);
-  });
-  function paint() { segBtns.forEach(function (b) { b.className = b.getAttribute('data-m') === method ? 'on' : ''; }); }
-  paint();
-  // Typing an amount after "Waive" switches back to UPI (the server records amount > 0 as paid).
-  amt.addEventListener('input', function () { if (method === 'waived' && Number(amt.value) > 0) { method = 'upi'; paint(); } });
-  var submit = el('button', { cls: 'pri wide', type: 'button', onclick: function () {
-    var a = Number(amt.value);
-    if (!(a >= 0 && a <= 2000)) { toast('Amount must be 0 to 2000', 'err'); return; }
-    var m = a === 0 ? 'waived' : (method === 'waived' ? 'upi' : method);
-    act(submit, 'contribution', async function () {
-      var rv = await api('POST', '/rides/' + r.id + '/contribution', { amount: a, method: m });
-      log('Contribution sent: ₹' + a + ' (' + m + ') -> ' + rv.state);
-      toast('Contribution recorded');
-      await resync(true);
-    }, function (e) { return alreadyDone(e, ['bad_state'], 'Contribution already recorded'); });
-  } }, ['Send contribution']);
-  box.appendChild(el('h3', { text: 'Contribution' }));
-  box.appendChild(el('p', { cls: 'mut', text: 'Suggested ₹' + sug + ' for ' + (r.shared_distance_km || 0) + ' km. Pay the pilot directly; this only records it.' }));
-  box.appendChild(amt);
-  box.appendChild(el('div', { cls: 'seg', style: 'margin-top:8px' }, segBtns));
-  box.appendChild(submit);
-}
+// Tags are optional and go first; tapping a star sends the rating at once (one tap).
 function buildRating(box, r) {
   if (box._rid === r.id) return;
   box._rid = r.id;
   box.textContent = '';
-  var stars = 0, tags = {};
+  var tags = {};
   var tagList = r.role === 'pilot' ? ['on_time', 'easy_to_find', 'polite', 'late', 'no_show'] : ['safe_driving', 'on_time', 'friendly', 'rash_driving', 'late'];
   var starBtns = [1, 2, 3, 4, 5].map(function (n) {
-    return el('button', { cls: 'star', type: 'button', 'aria-label': n + ' stars', onclick: function () {
-      stars = n; starBtns.forEach(function (b, i) { b.className = 'star' + (i < n ? ' on' : ''); });
+    return el('button', { cls: 'star', type: 'button', 'aria-label': n + ' stars', onclick: function (ev) {
+      starBtns.forEach(function (b, i) { b.className = 'star' + (i < n ? ' on' : ''); });
+      sendRating(ev.currentTarget, n);
     } }, ['★']);
   });
   var tagBtns = tagList.map(function (t) {
     var b = el('button', { cls: 'tag', type: 'button', onclick: function () { tags[t] = !tags[t]; b.className = 'tag' + (tags[t] ? ' on' : ''); } }, [t.replace(/_/g, ' ')]);
     return b;
   });
-  var submit = el('button', { cls: 'pri wide', type: 'button', onclick: function () {
-    if (!stars) { toast('Tap 1 to 5 stars', 'err'); return; }
+  function sendRating(btn, stars) {
     var chosen = tagList.filter(function (t) { return tags[t]; });
-    act(submit, 'rating', async function () {
+    act(btn, 'rating', async function () {
       await api('POST', '/rides/' + r.id + '/rating', { stars: stars, tags: chosen });
       log('Rated ride ' + sid(r.id) + ': ' + stars + ' stars ' + chosen.join(','));
       S.rated[r.id] = 1;
@@ -1279,11 +1587,11 @@ function buildRating(box, r) {
       if (alreadyDone(e, ['already_rated'], 'Already rated')) { S.rated[r.id] = 1; if (S.post && S.post.id === r.id) S.post = null; clearLastRide(r.id); renderAll(); return true; }
       return false;
     });
-  } }, ['Send rating']);
-  box.appendChild(el('h3', { text: 'Rate ' + (r.peer && r.peer.first_name || 'your ' + (r.role === 'pilot' ? 'rider' : 'pilot')) }));
-  box.appendChild(el('div', { cls: 'stars' }, starBtns));
+  }
+  box.appendChild(el('h3', { text: 'Rate ' + (r.peer && r.peer.first_name || 'your ' + (r.role === 'pilot' ? 'rider' : 'pilot')) + ' (optional)' }));
   box.appendChild(el('div', { cls: 'tags' }, tagBtns));
-  box.appendChild(submit);
+  box.appendChild(el('p', { cls: 'mut', text: 'Tap a star to send.' }));
+  box.appendChild(el('div', { cls: 'stars' }, starBtns));
 }
 
 // ------------------------------------------------------------------ map
@@ -1302,7 +1610,10 @@ function initMap() {
     return;
   }
   $('nomap').hidden = true; $('btnFollow').hidden = false;
-  map = L.map('map', { zoomControl: true }).setView([22.6, 79.0], 5);
+  // Opens where you were last seen (any city), else on India until the first GPS fix centres it.
+  var last = (store.get('hx_lastpos') || '').split(',').map(Number);
+  var known = last.length === 2 && isFinite(last[0]) && isFinite(last[1]) && Math.abs(last[0]) <= 90 && Math.abs(last[1]) <= 180 && !(last[0] === 0 && last[1] === 0);
+  map = L.map('map', { zoomControl: true }).setView(known ? last : [22.6, 79.0], known ? 14 : 5);
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
   }).addTo(map);
@@ -1320,7 +1631,12 @@ function setFollow(on) {
 function onMapTap(e) {
   var st = S.st;
   if (!st || st.pilot_session || st.rider_wait || st.ride || !S.role) return;
-  setDest({ lat: e.latlng.lat, lng: e.latlng.lng, name: 'Pin on map' }, '(map tap)');
+  var d = { lat: e.latlng.lat, lng: e.latlng.lng, name: 'Pin on map' };
+  setDest(d, '(map tap)');
+  // Name the pin after what is there, if the server knows (Mappls / saved / known places).
+  api('GET', '/places/reverse?lat=' + d.lat.toFixed(6) + '&lng=' + d.lng.toFixed(6), undefined, 8000).then(function (r) {
+    if (r && r.label && S.dest === d) { d.name = String(r.label).slice(0, 120); d.address = r.address || null; renderAll(); }
+  }, function () { /* the pin keeps its plain name */ });
 }
 function setMarker(key, ll, style, label) {
   if (!map) return;
@@ -1340,6 +1656,21 @@ function syncGroup(prefix, items) {
   items.forEach(function (x) { keep[prefix + x.key] = 1; setMarker(prefix + x.key, x.ll, x.style, x.label); });
   Object.keys(mk).forEach(function (k) { if (k.indexOf(prefix) === 0 && !keep[k]) setMarker(k, null); });
 }
+// The live pilot's own route, only while the drawn version is the session's current one.
+function drawRoute(ps) {
+  var r = S.route;
+  var ok = !!(ps && r && r.sid === ps.id && r.v === (ps.route_version || 1));
+  if (ps && r && r.sid === ps.id && !ok && S.routeGone !== ps.route_version) {
+    S.routeGone = ps.route_version;
+    log('Route changed on the server (v' + ps.route_version + ') - line hidden until the new one arrives');
+  }
+  var key = ok ? r.sid + ':' + r.v : '';
+  if (mk.route && mk.route._key !== key) { map.removeLayer(mk.route); delete mk.route; }
+  if (ok && !mk.route) {
+    mk.route = L.polyline(r.coords, { color: '#0b57d0', weight: 5, opacity: 0.6, interactive: false }).addTo(map);
+    mk.route._key = key;
+  }
+}
 function updateMap(first) {
   if (!map) return;
   var st = S.st || {};
@@ -1353,6 +1684,7 @@ function updateMap(first) {
       else map.panTo([S.pos.lat, S.pos.lng], { animate: false });
     }
   }
+  drawRoute(ps);
   var dest = (ps && ps.destination) || (ride && ride.role === 'rider' && ride.rider_destination) || (w && w.destination) || (!ps && !w && !ride ? S.dest : null);
   setMarker('dest', dest, { radius: 10, color: '#7a0d07', weight: 3, fillColor: '#d93025', fillOpacity: 0.9 }, dest ? 'Destination: ' + (dest.name || 'pin') : null);
   var offer = ps && (st.intercepts || []).filter(function (it) { return it.pilot_id === S.user.id; })[0];
@@ -1396,9 +1728,23 @@ function wire() {
   $('btnLogin').addEventListener('click', function (e) { doLogin(e.currentTarget); });
   $('btnLogout').addEventListener('click', function () { if (window.confirm('Log out?')) logout(); });
   $('btnProfile').addEventListener('click', function (e) { saveProfile(e.currentTarget); });
-  $('rolePilot').addEventListener('click', function () { S.role = 'pilot'; store.set('hx_role', 'pilot'); S.options = null; log('Role: pilot'); renderAll(); });
+  $('rolePilot').addEventListener('click', function () { S.role = 'pilot'; store.set('hx_role', 'pilot'); S.options = null; S.planKey = ''; log('Role: pilot'); renderAll(); });
   $('roleRider').addEventListener('click', function () { S.role = 'rider'; store.set('hx_role', 'rider'); log('Role: rider'); renderAll(); });
-  $('placeFilter').addEventListener('input', renderHome);
+  $('placeFilter').addEventListener('input', onSearchInput);
+  Array.prototype.forEach.call($('saveRow').querySelectorAll('button'), function (b) {
+    b.addEventListener('click', function () { savePlace(b.getAttribute('data-l')); });
+  });
+  $('btnConsentYes').addEventListener('click', function (e) { setConsent(e.currentTarget, true); });
+  $('btnConsentNo').addEventListener('click', function (e) { setConsent(e.currentTarget, false); });
+  $('btnConsentToggle').addEventListener('click', function (e) {
+    var on = !(S.me && S.me.data_consent === true);
+    setConsent(e.currentTarget, on).then(renderSettings);
+  });
+  $('btnDeleteData').addEventListener('click', function (e) { deleteMyData(e.currentTarget); });
+  $('setbox').addEventListener('toggle', function () { if ($('setbox').open) { S.meAt = 0; loadMe(); renderSettings(); loadSettings(); } });
+  var seats = store.get('hx_seats');
+  if (seats && /^[1-4]$/.test(seats)) $('seats').value = seats;
+  $('seats').addEventListener('change', function () { store.set('hx_seats', $('seats').value); });
   $('btnPlaces').addEventListener('click', function () {
     if (!S.pos) { toast('Waiting for GPS - places are listed around your position', 'err'); return; }
     S.placesNear = false; loadPlaces();
@@ -1407,7 +1753,7 @@ function wire() {
     b.addEventListener('click', function () { S.vehicle = b.getAttribute('data-v'); store.set('hx_vehicle', S.vehicle); renderHome(); });
   });
   $('btnGoLive').addEventListener('click', function (e) { goLive(e.currentTarget); });
-  $('btnFind').addEventListener('click', function (e) { findPickup(e.currentTarget); });
+  $('btnGetRide').addEventListener('click', function (e) { getRide(e.currentTarget); });
   $('btnOffline').addEventListener('click', function (e) { goOffline(e.currentTarget); });
   $('btnVoice').addEventListener('click', enableVoice);
   $('btnVoiceHome').addEventListener('click', enableVoice);
@@ -1442,6 +1788,7 @@ function wire() {
       log('App visible again');
       if (S.wantWake) wakeOn(true);
       wakeLoops();
+      wsOpen();
       // Read out an offer still open after the fresh state (new ones are spoken as they arrive).
       if (S.token) resync(true).then(speakOpenOffers, function (e) { if (!e.handled) log(errLine('resync', e)); });
     } else {
@@ -1477,6 +1824,7 @@ else {
   window.addEventListener('load', initMap);  // backstop if the script events fired early
 }
 log('Field client loaded');
+try { var savedRoute = JSON.parse(store.get('hx_route') || 'null'); if (savedRoute && savedRoute.sid && savedRoute.coords) S.route = savedRoute; } catch (e) { /* ignore a damaged copy */ }
 if (S.token) afterLogin(); else renderAll();
 })();
 </script>
