@@ -11,14 +11,17 @@ from typing import Any, Dict, List, Optional
 
 from bson import ObjectId
 from fastapi import HTTPException
+from pymongo import ReturnDocument
 
 from app.clock import now
 from app.db import db
 from app.engine.geo import bearing_deg, haversine_m
+from app.engine.graphhopper import PROFILES
 from app.engine.matching import FRESH_FIX_S, PilotView
 from app.engine.routing import Route, get_routing_provider
 from app.events import record_event
 from app.interception import common as c
+from app.places import history as trip_log
 
 SESSION_END_AFTER_S = 120
 SESSION_MAX_HOURS = 3
@@ -58,6 +61,12 @@ def is_stopped(session: Dict[str, Any]) -> bool:
     )
 
 
+def route_profile(vehicle_type: Optional[str]) -> Optional[str]:
+    """Routing profile for the pilot's vehicle: bike/scooter -> two_wheeler (never on expressways), car -> car.
+    None (an old session without a vehicle): the router's default."""
+    return PROFILES.get(vehicle_type) if vehicle_type else None
+
+
 def pilot_view(session: Dict[str, Any], user: Dict[str, Any]) -> PilotView:
     return PilotView(
         session_id=session["id"],
@@ -70,7 +79,29 @@ def pilot_view(session: Dict[str, Any], user: Dict[str, Any]) -> PilotView:
         wait_window_s=session.get("wait_window_s", 0),
         trust=c.trust_of(user),
         reliability=c.reliability_of(user),
+        route_version=session.get("route_version", 1),
+        profile=route_profile(session.get("vehicle_type")),
     )
+
+
+async def switch_route(session: Dict[str, Any], route: Route, reason: str,
+                       data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Give a live pilot a new route that starts where they are now (e.g. through a rider's lane
+    after accepting a detour). route_version + 1; returns the updated session."""
+    updated = await db[c.PILOT_SESSIONS].find_one_and_update(
+        {"id": session["id"], "state": "active"},
+        {"$set": {"route": route.to_doc(), "progress_m": 0.0, "off_route_count": 0},
+         "$inc": {"route_version": 1}},
+        projection={"_id": 0}, return_document=ReturnDocument.AFTER,
+    )
+    if updated is None:
+        return session
+    await record_event("pilot.rerouted", actor_id=session["user_id"], entity="pilot_session",
+                       entity_id=session["id"],
+                       data={"route_version": updated["route_version"], "reason": reason, **(data or {})})
+    await c.notify(session["user_id"], "pilot.route_changed", route_version=updated["route_version"],
+                   reason=reason, route=updated["route"])
+    return updated
 
 
 async def active_session_for(user_id: str) -> Optional[Dict[str, Any]]:
@@ -87,7 +118,7 @@ async def start_session(user: Dict[str, Any], location: Dict, destination: Dict,
         raise c.Conflict("rider_wait_active", "Stop waiting for a ride before going live")
 
     origin, dest = c.latlng(location), c.latlng(destination)
-    route = get_routing_provider().drive(origin, dest)
+    route = get_routing_provider().drive(origin, dest, profile=route_profile(vehicle_type))
     if route is None:
         raise HTTPException(status_code=422, detail="No drivable route to that destination on supported roads yet")
 
@@ -120,10 +151,12 @@ async def start_session(user: Dict[str, Any], location: Dict, destination: Dict,
     await db[c.PILOT_SESSIONS].insert_one(dict(session))
     await record_event("pilot.live_started", actor_id=uid, entity="pilot_session", entity_id=session["id"],
                        data={"seats": seats, "vehicle": vehicle_type, "route_m": round(route.distance_m)})
+    await trip_log.pilot_started(session)  # trip history (app/places), never raises
     return session
 
 
-async def apply_fixes(session_id: str, user_id: str, fixes: List[Dict[str, Any]]) -> Dict[str, Any]:
+async def apply_fixes(session_id: str, user_id: str, fixes: List[Dict[str, Any]],
+                      _retry: bool = False) -> Dict[str, Any]:
     from app.interception import rides  # local import: rides imports pilots
 
     session = await db[c.PILOT_SESSIONS].find_one({"id": session_id, "user_id": user_id}, {"_id": 0})
@@ -179,7 +212,8 @@ async def apply_fixes(session_id: str, user_id: str, fixes: List[Dict[str, Any]]
                 # Travel heading picks the right carriageway on divided roads (GPS may sit nearer the other one).
                 heading = (bearing_deg(c.latlng(prev), pos)
                            if prev and haversine_m(c.latlng(prev), pos) >= HEADING_MIN_MOVE_M else None)
-                new_route = get_routing_provider().drive(pos, c.latlng(session["destination"]), heading=heading)
+                new_route = get_routing_provider().drive(pos, c.latlng(session["destination"]), heading=heading,
+                                                         profile=route_profile(session.get("vehicle_type")))
                 if new_route is not None:
                     route = new_route
                     progress = new_route.polyline.project(pos, s_max=ROUTE_START_WINDOW_M).s
@@ -198,8 +232,14 @@ async def apply_fixes(session_id: str, user_id: str, fixes: List[Dict[str, Any]]
         })
     update["gps_weak"] = gps_weak
 
-    result = await db[c.PILOT_SESSIONS].update_one({"id": session_id, "state": "active"}, {"$set": update})
+    # Only onto the route this progress was measured on: accepting a detour may have switched the
+    # route (switch_route) while these fixes were being processed. Then redo them on the new route.
+    same_route = session["route_version"] if "route_version" in session else {"$exists": False}
+    result = await db[c.PILOT_SESSIONS].update_one({"id": session_id, "state": "active", "route_version": same_route},
+                                                   {"$set": update})
     if result.matched_count != 1:
+        if not _retry and await db[c.PILOT_SESSIONS].find_one({"id": session_id, "state": "active"}, {"_id": 1}):
+            return await apply_fixes(session_id, user_id, fixes, _retry=True)
         raise c.Conflict("not_live", "You're not live")
     session.update(update)
 
@@ -211,6 +251,7 @@ async def apply_fixes(session_id: str, user_id: str, fixes: List[Dict[str, Any]]
                 await end_session(session_id, "arrived")
                 session["state"] = "ended"
 
+    await trip_log.pilot_fixes(session, fixes)  # GPS trail (app/places), never raises
     return {
         "state": session["state"],
         "gps_weak": gps_weak,
@@ -252,4 +293,5 @@ async def end_session(session_id: str, reason: str, by_user: Optional[str] = Non
         await c.notify(session["user_id"], "pilot.live_ended", reason=reason)
     await record_event("pilot.live_ended", actor_id=session["user_id"], entity="pilot_session",
                        entity_id=session_id, data={"reason": reason})
+    await trip_log.pilot_ended(session_id)  # trip outcome + shared distance (app/places), never raises
     return True

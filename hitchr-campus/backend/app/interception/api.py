@@ -235,11 +235,6 @@ class RideEventBody(BaseModel):
     pin: Optional[str] = Field(None, min_length=4, max_length=4)
 
 
-class ContributionBody(BaseModel):
-    amount: float = Field(..., ge=0)
-    method: Optional[Literal["upi", "cash", "waived"]] = None
-
-
 class RatingBody(BaseModel):
     stars: int = Field(..., ge=1, le=5)
     tags: List[str] = Field(default_factory=list, max_length=5)
@@ -256,10 +251,15 @@ async def ride_event(ride_id: str, body: RideEventBody, user=Depends(current_use
     return await rides.ride_view(ride, user["id"])
 
 
-@router.post("/rides/{ride_id}/contribution")
-async def contribution(ride_id: str, body: ContributionBody, user=Depends(current_user)):
-    ride = await rides.submit_contribution(ride_id, user["id"], body.amount, body.method)
-    return await rides.ride_view(ride, user["id"])
+# Retired 2026-12-03: riders never pay pilots during the build phase; a ride is done when it ends.
+# Old clients that still call it get 410 with a code they can switch on.
+PAYMENTS_RETIRED = {"code": "payments_retired",
+                    "message": "Riders don't pay pilots in Hitchr. Your ride is complete, there is nothing to pay."}
+
+
+@router.post("/rides/{ride_id}/contribution", include_in_schema=False)
+async def contribution_retired(ride_id: str):
+    raise HTTPException(status_code=410, detail=PAYMENTS_RETIRED)
 
 
 @router.post("/rides/{ride_id}/rating")

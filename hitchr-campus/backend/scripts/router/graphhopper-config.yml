@@ -1,0 +1,61 @@
+# GraphHopper 11 configuration for Hitchr (template: scripts/setup_router.ps1 fills in @HOME@ and
+# writes it to ~/.hitchr-dev/router/config.yml). Road data: OpenStreetMap contributors, ODbL 1.0.
+graphhopper:
+  datareader.file: "@HOME@/region.osm.pbf"
+  graph.location: "@HOME@/graph-cache"
+  custom_models.directory: "@HOME@/custom_models"
+
+  # Profiles. Speeds in the custom models are typical city speeds incl. signals and traffic, the same
+  # table as the tile network (scripts/osm_rules.py), so ETAs agree whichever router answered.
+  # car and two_wheeler use turn costs (turn restrictions, no U-turn in the middle of a road, 60 s for
+  # a U-turn at a junction). GraphHopper 11 still refuses `heading` in speed mode (CH): the client sends
+  # heading requests with ch.disable=true (app/engine/graphhopper.py).
+  profiles:
+    - name: car
+      turn_costs:
+        vehicle_types: [motorcar, motor_vehicle]
+        u_turn_costs: 60
+      custom_model_files: [hitchr_car.json]
+    - name: two_wheeler
+      turn_costs:
+        vehicle_types: [motorcycle, motor_vehicle]
+        u_turn_costs: 30
+      custom_model_files: [hitchr_two_wheeler.json]
+    - name: foot
+      custom_model_files: [hitchr_foot.json]
+
+  profiles_ch:
+    - profile: car
+    - profile: two_wheeler
+    - profile: foot
+  profiles_lm: []
+
+  graph.encoded_values: car_access, car_average_speed, road_access, road_class, road_class_link, foot_access, foot_priority, foot_average_speed
+  import.osm.ignored_highways: ""  # keep footways and paths: the foot profile walks on them
+  prepare.min_network_size: 200
+  prepare.subnetworks.threads: 2
+  prepare.ch.threads: 2
+  routing.snap_preventions_default: tunnel, bridge, ferry
+  routing.non_ch.max_waypoint_distance: 1000000
+  routing.max_visited_nodes: 1500000
+  graph.dataaccess.default_type: RAM_STORE
+
+server:
+  application_connectors:
+    - type: http
+      port: @PORT@
+      bind_host: 127.0.0.1  # this machine only; the API calls it, phones never do
+      max_request_header_size: 50k
+  request_log:
+    appenders: []
+  admin_connectors:
+    - type: http
+      port: @ADMIN_PORT@
+      bind_host: 127.0.0.1
+
+logging:
+  appenders:
+    - type: console
+      time_zone: UTC
+      log_format: "%d{YYYY-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n"
+  level: INFO

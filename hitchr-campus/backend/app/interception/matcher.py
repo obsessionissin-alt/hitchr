@@ -9,24 +9,29 @@ simulator on virtual time). Each tick:
      with reasons for anyone who dropped off, and fill free offer slots with the best pilots
      whose ETA is inside the safe prompt window
 
+Pilots whose route doesn't pass the pickup (a rider inside a lane) are candidates too when a short
+detour reaches it (app.engine.detours: capped router calls per tick, cached plans).
+
 All state changes are conditional updates, so ticks and API calls can interleave safely.
 """
 from __future__ import annotations
 
 import logging
 from datetime import timedelta
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from app.clock import now
 from app.db import db
+from app.engine import detours
 from app.engine.matching import (
-    OFFER_MAX_ETA_S,
-    OFFER_MIN_ETA_S,
+    Detour,
+    detour_progress,
     evaluate,
     held_candidate,
+    pickup_ahead_any_direction,
     pickup_still_reachable,
 )
-from app.engine.routing import Route
+from app.engine.routing import Route, get_routing_provider
 from app.interception import common as c
 from app.interception import intercepts, pilots, riders, rides
 
@@ -48,8 +53,21 @@ async def _enforce_deadlines() -> None:
     await rides.sweep_rides()
 
 
+def offer_still_reachable(it: Dict[str, Any], route: Route, progress_m: float,
+                          det: Optional[Detour] = None) -> bool:
+    """An open offer's pickup is still ahead of the pilot. For a detour offer (`det`, see
+    intercepts.open_detours): the pilot is still on the way to the turn into the lane (or has already
+    turned in and been rerouted past the rider)."""
+    pickup = c.latlng(it["pickup"])
+    if det is not None and det.head is not None:
+        return (detour_progress(det, route, progress_m) is not None
+                or pickup_ahead_any_direction(route, progress_m, pickup) is not None)
+    return pickup_still_reachable(route, progress_m, pickup, it["pickup"]["bearing"]) is not None
+
+
 async def _revalidate_offers(sessions: Dict[str, Dict[str, Any]]) -> None:
     t = now()
+    dets = await intercepts.open_detours()
     async for it in db[c.INTERCEPTS].find({"state": "offered"}, {"_id": 0}):
         session = sessions.get(it["pilot_session_id"])
         if session is None:
@@ -63,9 +81,7 @@ async def _revalidate_offers(sessions: Dict[str, Dict[str, Any]]) -> None:
             await intercepts.close_offer(it, "invalidated", "seats_full")
             continue
         route = Route.from_doc(session["route"])
-        reachable = pickup_still_reachable(route, session.get("progress_m", 0.0), c.latlng(it["pickup"]),
-                                           it["pickup"]["bearing"])
-        if reachable is None:
+        if not offer_still_reachable(it, route, session.get("progress_m", 0.0), dets.get(it["id"])):
             changed = session.get("route_version", 1) != it.get("route_version", 1)
             await intercepts.close_offer(it, "invalidated" if changed else "passed",
                                          "changed_route" if changed else "pilot_passed_pickup")
@@ -88,6 +104,9 @@ def _opportunity(session: Dict[str, Any], user: Dict[str, Any], cand, offer_stat
         "position": c.point_doc(pos, heading=round(route.polyline.bearing_at(session.get("progress_m", 0.0)), 1)),
         "takes_you_pct": round(min(cand.progress, 1.0) * 100),
         "offer_state": offer_state,
+        "kind": cand.kind,  # pickup_detour: the pilot comes into your lane
+        "detour_s": round(cand.detour_s),
+        "drops_in_your_lane": cand.dropoff_off_m > 0,
     }
 
 
@@ -105,21 +124,31 @@ async def tick() -> Dict[str, int]:
     users = await c.users_by_id([s["user_id"] for s in sessions.values()] + [w["user_id"] for w in waits])
     blocked = await c.blocked_pairs(users.keys())
     views = {sid: pilots.pilot_view(s, users.get(s["user_id"], {})) for sid, s in sessions.items()}
+    detours.prune({(sid, pv.route_version) for sid, pv in views.items()}, [w["id"] for w in waits])
+    provider = get_routing_provider()
+    budget = detours.Budget(detours.ROUTES_PER_TICK, detours.ROUTING_S_PER_TICK)
+    # A pilot fetching or carrying a rider makes no detours: it would make that rider wait longer, and
+    # switching their route could skip that rider's pickup or lane drop-off.
+    fetching = {r["pilot_session_id"] async for r in db[c.RIDES].find({"state": {"$in": list(rides.ACTIVE)}},
+                                                                       {"_id": 0, "pilot_session_id": 1})}
+    dets = await intercepts.open_detours()
 
     offers_made = 0
     for wait in waits:
         wv = riders.wait_view(wait)
         open_by_session: Dict[str, str] = {}
         offer_s: Dict[str, float] = {}
+        open_detour: Dict[str, Optional[Detour]] = {}
         no_reask: set = set()
         closed: Dict[str, Any] = {}  # session -> (closed_at, reason) of its latest closed offer
         async for it in db[c.INTERCEPTS].find({"wait_id": wait["id"]},
-                                              {"_id": 0, "pilot_session_id": 1, "state": 1, "reason": 1,
+                                              {"_id": 0, "id": 1, "pilot_session_id": 1, "state": 1, "reason": 1,
                                                "closed_at": 1, "s_pickup": 1}):
             sid = it["pilot_session_id"]
             if it["state"] == "offered":
                 open_by_session[sid] = "offered"
                 offer_s[sid] = it.get("s_pickup", 0.0)
+                open_detour[sid] = dets.get(it["id"])
             elif it.get("closed_at"):
                 if sid not in closed or it["closed_at"] >= closed[sid][0]:
                     closed[sid] = (it["closed_at"], it.get("reason") or it["state"])
@@ -131,13 +160,18 @@ async def tick() -> Dict[str, int]:
         for sid, pv in views.items():
             if frozenset((pv.user_id, wait["user_id"])) in blocked:
                 continue
-            cand = evaluate(pv, wv)
+            if sid in open_by_session:  # judged on the terms it was offered on (incl. its detour)
+                cand = evaluate(pv, wv, open_detour.get(sid))
+            else:  # plan drop-offs only for pilots who could be prompted now
+                cand = detours.plan_pair(provider, pv, wv, budget,
+                                         offer_now=sid not in no_reask and not sessions[sid].get("prompt_intercept_id"),
+                                         detours_ok=sid not in fetching)
             if cand.eligible:
                 ranked.append((cand, sid))
             else:
                 reasons[sid] = cand.reason
                 if sid in open_by_session:
-                    held.append((held_candidate(pv, wv, offer_s[sid]), sid))
+                    held.append((held_candidate(pv, wv, offer_s[sid], open_detour.get(sid)), sid))
         ranked.sort(key=lambda x: x[0].score, reverse=True)
 
         # Fill free offer slots with the best pilots in the safe prompt window.
@@ -145,7 +179,7 @@ async def tick() -> Dict[str, int]:
         for cand, sid in ranked:
             if open_offers >= intercepts.MAX_OPEN_OFFERS_PER_WAIT:
                 break
-            if sid in no_reask or not (OFFER_MIN_ETA_S <= cand.eta_s <= OFFER_MAX_ETA_S):
+            if sid in no_reask or not cand.in_offer_window:  # detours: time to decide before the turn
                 continue
             session = sessions[sid]
             if session.get("prompt_intercept_id"):
@@ -198,11 +232,14 @@ async def pilot_opportunities(session_id: str, user_id: str) -> List[Dict[str, A
     pv = pilots.pilot_view(session, me)
     waits = [w async for w in db[c.RIDER_WAITS].find({"state": "ready"}, {"_id": 0})]
     blocked = await c.blocked_pairs([user_id])
+    provider = get_routing_provider()
+    budget = detours.Budget(detours.ROUTES_PER_REQUEST, detours.ROUTING_S_PER_REQUEST)
+    detours_ok = not await intercepts.pilot_is_busy(session_id)
     out = []
     for w in waits:
         if frozenset((user_id, w["user_id"])) in blocked:
             continue
-        cand = evaluate(pv, riders.wait_view(w))
+        cand = detours.plan_pair(provider, pv, riders.wait_view(w), budget, offer_now=False, detours_ok=detours_ok)
         if cand.eligible:
             out.append({
                 "wait_id": w["id"],
@@ -211,6 +248,9 @@ async def pilot_opportunities(session_id: str, user_id: str) -> List[Dict[str, A
                 "along_m": round(cand.along_m),
                 "eta_s": round(cand.eta_s),
                 "rider_walk_s": round(riders.current_walk_s(w)),
+                "kind": cand.kind,
+                "detour_s": round(cand.detour_s),
+                "off_route_m": round(cand.pickup_off_m),
             })
     return sorted(out, key=lambda o: o["along_m"])
 
@@ -235,3 +275,4 @@ async def ensure_indexes() -> None:
     await rd.create_index([("pilot_id", 1), ("state", 1)])
     await rd.create_index([("rider_id", 1), ("state", 1)])
     await db.blocks.create_index([("blocker_id", 1), ("blocked_id", 1)], unique=True)
+    await db[intercepts.DETOURS].create_index("purge_at", expireAfterSeconds=0, name="ttl_purge_at")

@@ -2,7 +2,8 @@
 
   confirmed ──pilot within 40 m of pickup (auto) or "arrived"──▶ at_point
   confirmed|at_point ──pilot enters rider's PIN──▶ met ──"start"──▶ in_ride ──"end"──▶ ended
-  ended ──contribution submitted──▶ settled
+  ended is final: there is no payment step between rider and pilot, nothing the rider has to do
+  before the pilot drives on. Ratings are optional and never block anything.
   confirmed|at_point ──▶ cancelled  (cancelled_by_pilot | cancelled_by_rider | missed_pickup |
                                      pilot_offline | no_show_rider)
 
@@ -24,6 +25,7 @@ from app.engine.matching import pickup_still_reachable
 from app.engine.routing import Route
 from app.events import record_event
 from app.interception import common as c
+from app.places import history as trip_log
 
 AT_POINT_M = 40
 MISSED_BEYOND_M = 150
@@ -31,10 +33,11 @@ MISSED_GRACE_S = 90
 FREE_CANCEL_S = 30
 NO_SHOW_WAIT_S = 90
 PIN_MAX_ATTEMPTS = 5
-CONTRIBUTION_PER_KM = 5
-MAX_CONTRIBUTION = 2000
 PRE_MEET = ("confirmed", "at_point")
 ACTIVE = ("confirmed", "at_point", "met", "in_ride")
+# Rides that are over and can be rated. "settled" exists only on rides from before payments
+# were removed (2026-12-03); no new ride reaches it.
+FINISHED = ("ended", "settled")
 
 
 async def create_ride(ride_id: str, it: Dict[str, Any], session: Dict[str, Any], wait: Dict[str, Any],
@@ -61,7 +64,6 @@ async def create_ride(ride_id: str, it: Dict[str, Any], session: Dict[str, Any],
         "rider_at_point": False,
         "missed_at": None,
         "distance_m": 0.0,
-        "contribution": {"suggested": None, "amount": None, "status": "pending"},
         "ratings": {"by_pilot": None, "by_rider": None},
         "created_at": t,
     }
@@ -159,6 +161,7 @@ async def cancel_ride(ride: Dict[str, Any], reason: str, actor_id: Optional[str]
             {"id": ride["wait_id"], "state": "matched"},
             {"$set": {"state": "closed", "closed_reason": reason, "closed_at": t}},
         )
+        await trip_log.wait_closed(ride["wait_id"])  # rider's trip outcome (app/places), never raises
     return True
 
 
@@ -199,15 +202,16 @@ async def ride_event(ride_id: str, user_id: str, type: str, pin: Optional[str] =
         if state != "in_ride":
             raise c.Conflict("bad_state", f"Can't end now ({state})")
         fresh = await db[c.RIDES].find_one({"id": ride_id}, {"_id": 0})
+        # Shared distance is kept for analysis and a future rider pass; nobody pays per ride.
         km = round(fresh.get("distance_m", 0.0) / 1000.0, 2)
-        suggested = round(km * CONTRIBUTION_PER_KM)
         if await _set_state(ride, ["in_ride"], "ended",
-                            {"shared_distance_km": km, "contribution.suggested": suggested}, user_id):
+                            {"shared_distance_km": km, "ended_by": "pilot" if is_pilot else "rider"}, user_id):
             await _release_seat(ride)
             await db[c.RIDER_WAITS].update_one(
                 {"id": ride["wait_id"], "state": "matched"},
                 {"$set": {"state": "closed", "closed_reason": "ride_completed", "closed_at": now()}},
             )
+            await trip_log.wait_closed(ride["wait_id"])  # rider's trip outcome (app/places), never raises
             await c.bump_stats(ride["pilot_id"], rides_as_pilot=1, km_as_pilot=km)
             await c.bump_stats(ride["rider_id"], rides_as_rider=1, km_as_rider=km)
 
@@ -231,29 +235,10 @@ async def ride_event(ride_id: str, user_id: str, type: str, pin: Optional[str] =
     return await db[c.RIDES].find_one({"id": ride_id}, {"_id": 0})
 
 
-async def submit_contribution(ride_id: str, user_id: str, amount: float, method: Optional[str]) -> Dict[str, Any]:
-    ride = await get_ride_for(ride_id, user_id)
-    if user_id != ride["rider_id"]:
-        raise HTTPException(status_code=403, detail="Only the rider contributes")
-    if not 0 <= amount <= MAX_CONTRIBUTION:
-        raise HTTPException(status_code=422, detail="Invalid amount")
-    status = "waived" if amount == 0 else "paid"
-    res = await db[c.RIDES].update_one(
-        {"id": ride_id, "state": "ended", "contribution.status": "pending"},
-        {"$set": {"contribution.amount": amount, "contribution.status": status, "contribution.method": method,
-                  "state": "settled", "settled_at": now()}},
-    )
-    if res.modified_count != 1:
-        raise c.Conflict("bad_state", "Contribution is only possible once, after the ride ends")
-    await record_event("ride.settled", actor_id=user_id, entity="ride", entity_id=ride_id,
-                       data={"amount": amount, "status": status})
-    await c.notify(ride["pilot_id"], "ride.updated", ride_id=ride_id, state="settled", contribution_status=status)
-    return await db[c.RIDES].find_one({"id": ride_id}, {"_id": 0})
-
-
 async def submit_rating(ride_id: str, user_id: str, stars: int, tags: list) -> Dict[str, Any]:
+    """Optional, at any time after the ride ends. Nothing waits for it."""
     ride = await get_ride_for(ride_id, user_id)
-    if ride["state"] not in ("ended", "settled"):
+    if ride["state"] not in FINISHED:
         raise c.Conflict("bad_state", "You can rate after the ride ends")
     key = "by_pilot" if user_id == ride["pilot_id"] else "by_rider"
     target = ride["rider_id"] if key == "by_pilot" else ride["pilot_id"]

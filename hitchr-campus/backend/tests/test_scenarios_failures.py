@@ -260,7 +260,8 @@ async def test_s10_privacy_rules(sim):
 
     # Pilot sees riders ahead only as pickup points: no identity, no GPS.
     ahead = (await pilot.get(f"/pilot/sessions/{pilot.session_id}/opportunities")).json()
-    assert ahead and set(ahead[0]) == {"wait_id", "pickup", "destination_name", "along_m", "eta_s", "rider_walk_s"}
+    assert ahead and set(ahead[0]) == {"wait_id", "pickup", "destination_name", "along_m", "eta_s", "rider_walk_s",
+                                       "kind", "detour_s", "off_route_m"}  # detour terms, never rider GPS
 
     # Nobody can read someone else's wait.
     assert (await other.get(f"/rider/waits/{rider.wait_id}/opportunities")).status_code == 404

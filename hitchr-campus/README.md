@@ -1,167 +1,66 @@
-# Hitchr Campus MVP
+# Hitchr Campus
 
-Community mobility for students. Travel together. साथ चलें।
+Rolling interception for everyday rides in Delhi NCR and Dehradun: a rider waits by the road (or in
+their lane), a pilot already driving that way is told in time to stop, and they meet with a 4-digit
+PIN. Riders never pay pilots; a future monthly rider pass would be paid to Hitchr.
 
-## Architecture
+## What's here
 
-- **Backend**: FastAPI + MongoDB
-- **Frontend**: React Native (Expo) + TypeScript
-- **Design**: Monday.com-inspired light theme
+| Folder | What it is |
+|---|---|
+| `backend/` | FastAPI + MongoDB API: auth, interception engine (`/api/v1`), places, trip history. See [`backend/README.md`](backend/README.md). |
+| `backend/app/field/` | Browser field-test client, served by the API at `/field` (Android Chrome, no app install). |
+| `flutter_app/` | The Flutter app. It still uses the frozen legacy API; it moves to `/api/v1` later. |
+| `frontend/` | Old Expo (React Native) prototype, no longer developed. |
+| `docs/` | Design docs, field-site notes and the field-test runbook. |
 
-## Quick Start
+## Run the tests
 
-### Prerequisites
-- Node.js 18+
-- Python 3.11+
-- MongoDB running on localhost:27017
+The suite needs a MongoDB on `127.0.0.1:27018` (override with `MONGO_TEST_URL`). Each test uses its
+own throwaway database. No Mappls keys or road data are needed.
 
-### Backend Setup
-```bash
-cd backend
-python -m venv venv
-source venv/bin/activate  # Windows: venv\Scripts\activate
-pip install -r requirements.txt
-
-# Start backend
-uvicorn server:app --host 0.0.0.0 --port 8001 --reload
-
-# Seed data
-curl -X POST http://localhost:8001/api/seed-campus
+```powershell
+cd hitchr-campus\backend
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.venv\Scripts\python.exe -m pytest -q
 ```
 
-### Frontend Setup
-```bash
-cd frontend
-npm install   # or yarn install
+## Run a field test (two phones)
 
-# For web preview (browser)
-npx expo start --web
-
-# For mobile (Android/iPhone) on same WiFi network
-npx expo start
-# Then scan the QR code with Expo Go app
+```powershell
+cd hitchr-campus\backend
+powershell -ExecutionPolicy Bypass -File scripts\field_test.ps1
 ```
 
-### Environment Variables
+It starts MongoDB (port 27018), the local router if its data exists, the API on port 8001 and a
+Cloudflare quick tunnel (MongoDB and `cloudflared.exe` are expected in `%USERPROFILE%\.hitchr-dev`),
+then prints the public `/field` URL, plus a generated access key if you didn't pass one.
+Options: `-AccessKey <key>` (at least 12 characters), `-RotateSecret` (signs everyone out),
+`-Port`, `-DbName` (default `hitchr_field`), `-NoTunnel` (local only), `-NoRouter` (curated networks
+only). Ctrl+C stops what it started. Step by step for testers: [`docs/field_tests/RUNBOOK.md`](docs/field_tests/RUNBOOK.md).
 
-**Backend** (`.env`):
-```
-MONGO_URL=mongodb://localhost:27017
-DB_NAME=hitchr_campus
-```
+## Routing anywhere (one-time setup)
 
-**Frontend** (`.env`):
-```
-# For device testing: use your machine's LAN IP (not localhost)
-# Find your IP: hostname -I (Linux) or ipconfig (Windows) or ifconfig (Mac)
-EXPO_PUBLIC_API_URL=http://YOUR_LAN_IP:8001
+Without it, the engine routes only on the curated UPES (Dehradun) and Gurugram Sector 43 networks.
+To route anywhere in Delhi NCR and Dehradun, put the OpenStreetMap extracts and the GraphHopper jar in
+`%USERPROFILE%\.hitchr-dev\router` (by hand; see the doc), then:
 
-# Example:
-# EXPO_PUBLIC_API_URL=http://192.168.1.254:8001
-```
-
-### Testing on Physical Devices (Android/iPhone)
-
-1. Ensure your phone and computer are on the **same WiFi network**
-2. Find your computer's LAN IP:
-   - Linux: `hostname -I | awk '{print $1}'`
-   - Mac: `ipconfig getifaddr en0`
-   - Windows: `ipconfig` → look for IPv4 Address
-3. Update `frontend/.env` with: `EXPO_PUBLIC_API_URL=http://YOUR_LAN_IP:8001`
-4. Start backend: `cd backend && source .venv/bin/activate && uvicorn server:app --host 0.0.0.0 --port 8001`
-5. Start frontend: `cd frontend && npx expo start`
-6. Scan QR code with Expo Go (Android) or Camera app (iPhone)
-
-## Features Implemented (v0.4)
-
-### Core
-- ✅ Campus email/invite onboarding
-- ✅ Rider ↔ Pilot dual roles
-- ✅ Live Now route posts
-- ✅ Route discovery feed
-- ✅ Join request system
-- ✅ Premium light theme UI
-
-### In Progress
-- ⚠️ Planned trips composer
-- ⚠️ Memory posts
-- ⚠️ Communities tab
-- ⚠️ Requests inbox (Pilot)
-- ⚠️ Ride state tracking
-- ⚠️ Post-ride contribution (A→B ₹5/km)
-
-## API Endpoints
-
-Base URL: `/api`
-
-### Users
-- `POST /users` - Create user
-- `GET /users/{user_id}` - Get user
-- `PATCH /users/{user_id}/role?role=pilot` - Toggle role
-
-### Routes (Live Now)
-- `GET /routes?status=posted` - Get available routes
-- `POST /routes` - Create route (Pilot)
-- `GET /routes/{route_id}` - Get route details
-
-### Join Requests
-- `POST /join-requests` - Request to join (Rider)
-- `GET /join-requests/route/{route_id}` - Get requests for route
-- `PATCH /join-requests/{request_id}/respond?action=accept` - Accept/decline
-
-### Communities
-- `GET /communities` - List communities
-- `GET /communities/{id}/memories` - Community memories
-- `GET /communities/{id}/planned-trips` - Community trips
-
-### Data
-- `POST /seed-campus` - Seed demo data
-
-## Design System
-
-Located in `frontend/constants/design.ts`:
-- Light theme (Monday.com inspired)
-- Coral primary (#FF6B4A)
-- Trust green (#06D6A0)
-- Generous spacing, soft shadows
-- Route-first cards with navigation strips
-
-## Project Structure
-
-```
-/app
-├── backend/
-│   ├── server.py          # FastAPI app
-│   ├── requirements.txt
-│   └── .env.example
-├── frontend/
-│   ├── app/               # Expo Router screens
-│   ├── components/        # Reusable components
-│   ├── constants/         # Design tokens
-│   ├── store/             # Zustand state
-│   ├── utils/             # API client
-│   └── package.json
-└── README.md
+```powershell
+cd hitchr-campus\backend
+powershell -ExecutionPolicy Bypass -File scripts\setup_router.ps1          # builds the graph and road tiles
+powershell -ExecutionPolicy Bypass -File scripts\router.ps1 -Action start  # or let field_test.ps1 start it
 ```
 
-## Deployment
+## Docs
 
-The app uses same-origin API calls by default. For deployed previews:
-- Frontend and backend must be on the same domain
-- API routes served under `/api/*`
-- No CORS needed for same-origin
+- [`docs/INTERCEPTION_ARCHITECTURE.md`](docs/INTERCEPTION_ARCHITECTURE.md): how interception works, roadmap
+- [`docs/ROUTING_ANYWHERE.md`](docs/ROUTING_ANYWHERE.md): hybrid router (GraphHopper + road tiles)
+- [`docs/LANES_AND_DETOURS.md`](docs/LANES_AND_DETOURS.md): pickups in residential lanes, pilot detours
+- [`docs/PLACES_AND_DATA.md`](docs/PLACES_AND_DATA.md): place search, saved places, suggestions, the data we keep and consent
+- [`docs/field_tests/RUNBOOK.md`](docs/field_tests/RUNBOOK.md) and [`docs/field_sites/`](docs/field_sites/): field tests
 
-For separate deployments:
-1. Deploy backend to your server
-2. Set `EXPO_PUBLIC_API_URL=https://your-api.com` in frontend
-3. Update backend CORS to allow your frontend domain
-
-## Development Status
-
-**Current**: ~40% complete  
-**Next**: Complete Composer 3-modes, Communities tab, Requests inbox, Ride flow, Contribution
-
-See GitHub Issues for detailed roadmap.
+Road data © OpenStreetMap contributors (ODbL 1.0).
 
 ## License
 

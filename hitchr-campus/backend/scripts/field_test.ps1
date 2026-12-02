@@ -4,9 +4,12 @@
 
 .DESCRIPTION
   1. Starts MongoDB on 127.0.0.1:27018 if nothing is listening there.
-  2. Starts the API (uvicorn) on 127.0.0.1:<Port> with dev OTP, the field client (/field) and the access key.
-  3. If cloudflared.exe is present, opens a public https URL. Open <url>/field on both phones in Chrome.
-  Ctrl+C stops everything this script started.
+  2. Starts the local GraphHopper router (scripts\router.ps1) and selects routing anywhere in Delhi NCR and
+     Dehradun (HITCHR_ROUTER=hybrid). Without the road data (scripts\setup_router.ps1 not run) it warns and
+     serves only the curated networks (UPES, Gurugram Sector 43). -NoRouter skips this step.
+  3. Starts the API (uvicorn) on 127.0.0.1:<Port> with dev OTP, the field client (/field) and the access key.
+  4. If cloudflared.exe is present, opens a public https URL. Open <url>/field on both phones in Chrome.
+  Ctrl+C stops everything this script started (GraphHopper too, unless it was already running).
 
   The API writes its output to ~/.hitchr-dev/api-field.out.log and api-field.err.log (the previous run's are kept as *.prev.log),
   not to this console: Windows pauses any process writing to a console while text is selected in it (QuickEdit),
@@ -32,7 +35,8 @@ param(
     [int]$Port = 8001,
     [string]$DbName = "hitchr_field",
     [switch]$RotateSecret,  # new JWT secret: every existing login stops working
-    [switch]$NoTunnel      # local dry run: no public URL
+    [switch]$NoTunnel,     # local dry run: no public URL
+    [switch]$NoRouter      # curated networks only (UPES, Gurugram Sector 43): no GraphHopper, no road tiles
 )
 
 $ErrorActionPreference = "Stop"
@@ -45,6 +49,10 @@ $Cloudflared = Join-Path $DevHome "cloudflared.exe"
 $ApiOutLog = Join-Path $DevHome "api-field.out.log"  # uvicorn access log (stdout)
 $ApiErrLog = Join-Path $DevHome "api-field.err.log"  # uvicorn startup messages and errors (stderr)
 $MongoPort = 27018
+$RouterScript = Join-Path $PSScriptRoot "router.ps1"
+$RouterHome = Join-Path $DevHome "router"
+$RouterTiles = Join-Path $RouterHome "tiles\tiles.sqlite"
+$RouterPort = 8989
 # Console mode flags (SetConsoleMode on the input handle): QuickEdit lets a mouse selection pause the console.
 $StdInputHandle = -10
 $EnableQuickEditMode = 0x40
@@ -116,7 +124,8 @@ $cf = $null
 $publicUrl = $null
 $envNames = "ENV", "OTP_PROVIDER", "ENABLE_FIELD_CLIENT", "FIELD_ACCESS_KEY", "MONGO_URL", "DB_NAME",
             "ENABLE_DEV_ENDPOINTS", "ENABLE_LEGACY_API", "JWT_SECRET", "JWT_TTL_DAYS", "FIREBASE_PROJECT_ID",
-            "PYTHONUNBUFFERED"
+            "PYTHONUNBUFFERED", "HITCHR_ROUTER", "GRAPHHOPPER_URL"
+$routerStarted = $false
 $savedEnv = @{}
 foreach ($n in $envNames) { $savedEnv[$n] = [Environment]::GetEnvironmentVariable($n, "Process") }
 $consoleIn = [IntPtr]::Zero
@@ -151,6 +160,25 @@ try {
         $started += $p
         Wait-Until { Test-Port $MongoPort } 30 "MongoDB"
         Write-Host "MongoDB up (pid $($p.Id))."
+    }
+
+    # ---------------------------------------------------------------- router (anywhere in NCR + Dehradun)
+    $env:HITCHR_ROUTER = "corridor"
+    if ($NoRouter) {
+        Write-Host "-NoRouter: curated networks only (UPES, Gurugram Sector 43)."
+    } elseif (-not (Test-Path $RouterTiles)) {
+        Write-Warning "No road data at $RouterHome (run scripts\setup_router.ps1): only the curated networks (UPES, Gurugram Sector 43) work."
+    } else {
+        $env:HITCHR_ROUTER = "hybrid"
+        $env:GRAPHHOPPER_URL = "http://127.0.0.1:$RouterPort"
+        # Set before starting: if router.ps1 launches java and then fails (health timeout), finally still stops it.
+        $routerStarted = -not (Test-Port $RouterPort)
+        try {
+            & $RouterScript -Action start -RouterHome $RouterHome -Port $RouterPort
+        } catch {
+            # Hybrid still works without GraphHopper: Python routing on the road tiles (slower).
+            Write-Warning "GraphHopper did not start ($_). Routing on the road tiles only (slower). Logs: $RouterHome\graphhopper.out.log"
+        }
     }
 
     # ---------------------------------------------------------------- API
@@ -251,6 +279,12 @@ try {
     Write-Host "  It lets its holder sign in as any phone number; share it only with the testers."
     Write-Host "  Logins last 2 days. To sign everyone out: restart with -RotateSecret."
     Write-Host "  Runbook: hitchr-campus/docs/field_tests/RUNBOOK.md"
+    if ($env:HITCHR_ROUTER -eq "hybrid") {
+        $how = if (Test-Port $RouterPort) { "GraphHopper" } else { "road tiles only, slower: GraphHopper is down" }
+        Write-Host "  Routing: anywhere in Delhi NCR + Dehradun ($how)"
+    } else {
+        Write-Host "  Routing: curated networks only (UPES, Gurugram Sector 43)"
+    }
     Write-Host "  API logs: $ApiErrLog"
     Write-Host "            $ApiOutLog (requests)"
     Write-Host "  The PC stays awake while this runs. Keep the lid open and the charger in."
@@ -267,6 +301,9 @@ try {
     [array]::Reverse($started)
     foreach ($p in $started) {
         try { if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction Stop; Write-Host "  stopped pid $($p.Id)" } } catch {}
+    }
+    if ($routerStarted) {
+        try { & $RouterScript -Action stop -RouterHome $RouterHome } catch { Write-Warning "Could not stop GraphHopper: $_" }
     }
     foreach ($n in $envNames) { [Environment]::SetEnvironmentVariable($n, $savedEnv[$n], "Process") }
     [void][HitchrField.Win32]::SetThreadExecutionState($EsContinuous)

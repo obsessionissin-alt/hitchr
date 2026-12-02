@@ -5,8 +5,8 @@
 **Auth:** Firebase Phone Auth (app) → server verifies the Firebase ID token → our JWT. Dev OTP for local/tests only.
 **Priority (founder):** prove the intelligent interception model works before pilot acquisition and legal strategy.
 **Date:** 2026-11-26
-**Supersedes (for the core experience):** `sundayMVP.md`, the RoutePost/JoinRequest flow in `curr_context.md` section 9–10, booking-centric parts of `HITCHR_COMPLETE_PLATFORM_SPEC.md`
-**Keeps:** `curr_context.md` north star and non-negotiables (pay after ride, pilot can reduce/waive, dual role, community vibe)
+**Supersedes (for the core experience):** `sundayMVP.md`, the RoutePost/JoinRequest flow in `curr_context.md` section 9–10, booking-centric parts of `HITCHR_COMPLETE_PLATFORM_SPEC.md` (now in `docs-archive/`)
+**Keeps:** `curr_context.md` north star and non-negotiables (dual role, community vibe). The old "pay after ride, pilot can reduce/waive" rule was dropped on 2026-12-03: no payments between riders and pilots during the build phase; a monthly rider pass paid through Hitchr is being designed.
 
 > Product principle: *Find people already heading your way. Meet along their route. Move together.*
 > The milestone that proves Hitchr is Hitchr: two-device live interception, then three pilots with one pass and one cancel, without the rider ever restarting.
@@ -64,14 +64,14 @@ Unbuilt: corridor intelligence (`corridor_layer.dart` is a hardcoded 5-point lin
 | Concept (source) | Verdict | Notes |
 |---|---|---|
 | Dual role, everyone is both rider and pilot (all docs) | **Keep, core** | Roles are availability states, not account types. |
-| Pay after ride, suggested ₹5/km of shared distance, reduce/waive (`curr_context`) | **Keep** | Shared distance = pickup→drop-off along the pilot's route. |
+| Pay after ride, suggested ₹5/km of shared distance, reduce/waive (`curr_context`) | **Dropped 2026-12-03** | No payments between riders and pilots during the build phase; a monthly rider pass paid through Hitchr is being designed. Shared distance (pickup→drop-off along the pilot's route) is still recorded. |
 | Directional matching A→B→C (platform spec 2.2) | **Keep, upgraded** | It becomes corridor + on-route pickup points + progress toward the rider's destination. |
 | Multi-leg (platform spec 2.3) | **Keep as rolling** | After drop-off the rider is offered "Continue: Ready for pickup from here" with the same destination. No automation needed. |
 | RoutePost / JoinRequest, "Live Now" posts (`curr_context` 9–10) | **Demote → Planned trips** | Not the core. Frozen code. |
 | Fixed commission, subscription "Assurance" tiers (platform spec 3–4) | **Defer (P3)** | Unvalidated. Don't build until interception works and retention is proven. |
 | Tokens, badges, leaderboards (rewards doc) | **P2** | Points only for completed rides and verified behaviour, never for time online. |
 | Social feed, memories, communities (feed and communities specs) | **P2** | Communities stay as a trust signal (membership shown on profiles) in P1. |
-| Socket.io/Postgres/Redis stack (`hitchr docs/hitchr_cursor`, old `backend/`) | **Archive** | See D7. |
+| Socket.io/Postgres/Redis stack (`docs-archive/OLD_STACK_CONTEXT.md`, old `backend/`) | **Archive** (code removed; in git history) | See D7. |
 | 15 s intercept expiry, 500 m radar (`sundayMVP.md`) | **Replace** | Expiry is geometric (the pilot passed) plus an accept window. The radius is driven by ETA, not distance. |
 
 ---
@@ -121,7 +121,7 @@ Design rules:
 | `pilot_sessions` | user_id, vehicle_id, destination, seats_free, route{polyline, cum_dist[], cum_dur[]}, progress_m, last_fix{lat,lng,acc,speed,heading,ts}, state, wait_window_s, expires_at | One active per user. |
 | `rider_waits` | user_id, destination, pickup_point_id, served_direction, last_fix, state, expires_at, trust_prefs, offer_slots | One active per user. |
 | `intercepts` | wait_id, pilot_session_id, initiator(system/rider/pilot), state, pickup_point, eta_s, walk_s, score, deadline_at, reason | Match candidates that were surfaced. |
-| `rides` | intercept_id, pilot_id, rider_id, pickup, dropoff_planned, meet_pin, state, shared_distance_m, timestamps, contribution{suggested, actual, status}, ratings | Created only on confirmed acceptance. |
+| `rides` | intercept_id, pilot_id, rider_id, pickup, dropoff_planned, meet_pin, state, shared_distance_km, ended_by, timestamps, ratings (no contribution since 2026-12-03) | Created only on confirmed acceptance. |
 | `pickup_points` | id, name, geo, road_segment_ids[], serves_bearing, source (curated/osm_bus_stop/auto), safety_flags | Where riders stand. |
 | `road_segments` | id, geometry (~250 m directional), road_class, osm_way_ids, bearing | Built offline from the OSM extract. |
 | `segment_stats` | segment_id, dow, hour_bucket, pilot_passes, intercepts_ok | Aggregates only; published only when count ≥ 5. |
@@ -231,8 +231,9 @@ Every terminal state promotes the next candidate into the freed offer slot withi
 ### 7.4 Ride
 ```
 CONFIRMED ──both moving──▶ APPROACHING ──either within 40 m of P──▶ AT_POINT ──PIN verified──▶ MET
-   ──pilot "Start"──▶ IN_RIDE ──pilot or rider "End"──▶ ENDED ──contribution + ratings (or 24 h)──▶ SETTLED
+   ──pilot "Start"──▶ IN_RIDE ──pilot or rider "End"──▶ ENDED  (final)
 ```
+- **No payments (2026-12-03):** no payments between riders and pilots during the build phase; a monthly rider pass paid through Hitchr is being designed. `ENDED` is final: there is no settle step and nothing the rider must do before the pilot drives on. `shared_distance_km`, `ended_by` and the state timestamps are kept for analysis and for the future pass. Ratings are optional at any time after the end and never block anything. `SETTLED` exists only on rides recorded before this change.
 - **Meet PIN:** a 4-digit code shown to the rider, entered by the pilot at pickup. It proves the right person boarded and starts the safety tracking.
 - `MET` and `IN_RIDE` are separate so that "met but not leaving" is visible to safety.
 
@@ -314,7 +315,7 @@ New versioned namespace `/api/v1`. All endpoints require `Authorization: Bearer 
 
 **Rides**
 - `GET /rides/{id}` · `POST /rides/{id}/events {type: arrived|met{pin}|start|end|cancel|no_show|missed_pickup, reason?, expected_version}`
-- `POST /rides/{id}/contribution` (reuses the existing suggested/reduce/waive logic) · `POST /rides/{id}/rating`
+- `POST /rides/{id}/rating` (optional, after the end) · `POST /rides/{id}/contribution` is retired: it answers **410** `{code: "payments_retired"}`
 
 **Safety**
 - `POST /safety/sos {ride_id?}` · `POST /reports` · `POST /blocks` · `GET /rides/{id}/share-link`
@@ -340,7 +341,7 @@ Every event carries a `version`. Clients drop stale versions and call `GET /me/s
 
 | # | Scenario | Must hold |
 |---|---|---|
-| S1 | 1 pilot, 1 rider, happy path | Offered at ETA ≤ 4 min → accept (stopped) → PIN → ride → end → contribution → profiles updated |
+| S1 | 1 pilot, 1 rider, happy path | Offered at ETA ≤ 4 min → accept (stopped) → PIN → ride → end (final, no payment) → optional ratings → profiles updated |
 | **S2** | **3 pilots (700 m / 1.2 km / 2 km): A passes without responding, B accepts then cancels, C completes** | **Rider never leaves READY except to MATCHED; each handover ≤ 2 s; rider sees a reason for each drop** |
 | S3 | Pilot network drop 45 s mid-approach, then returns | Hidden at 20 s, ride shows "connection lost", resumes cleanly, no duplicate state |
 | S4 | GPS jitter (accuracy 80 m) near the point | No false PASSED, no no-show |
@@ -382,7 +383,7 @@ Original sequence (kept for reference):
 | **M1 Geo** | OSRM (car + foot) on the launch-region extract (needs your city/campus); `road_segments` build script; pickup point seed (curated + OSM bus stops); `/geo/search` via Mappls; Mappls map in Flutter behind `lib/map` abstraction (Mapbox kept as fallback until parity) | Rider can search a destination and see the top 3 pickup points with walk times |
 | **M2 Pilot Live v1** | Go Live with destination + route; foreground service; batched fixes; STALE/SUSPENDED/ENDED; reroute; TTS; speed-gated accept UI | Pilot visible within 5 s, hidden within 20 s of going quiet, never revived after Stop |
 | **M3 Rider Ready + rolling matcher** | Plans, waits, matcher loop, offer slots, opportunities list with reasons, pilot-side riders-ahead | Sims S1, S2, S5, S6, S8–S12 green |
-| **M4 Lifecycle** | Intercept → ride, PIN meet, start/end, failure paths, contribution reuse, two-way rating, report/block/SOS (basic) | All sims S1–S12 green |
+| **M4 Lifecycle** | Intercept → ride, PIN meet, start/end, failure paths, ~~contribution reuse~~ (payments removed 2026-12-03), two-way rating, report/block/SOS (basic) | All sims S1–S12 green |
 | **M5 Field** | Staging HTTPS deploy; F1 then F2 on real roads | Your acceptance test passes; metrics recorded |
 
 P1 starts after M5: ID/DL/RC verification, push via FCM HTTP v1 (the legacy API used today is shut down by Google, to verify), voice-accept legal review, detour opt-in, admin/moderation console, iOS.
@@ -408,7 +409,7 @@ P1 starts after M5: ID/DL/RC verification, push via FCM HTTP v1 (the legacy API 
 | Network loss | Pilot hidden after 20 s without a fix; session ended after 120 s; rides before the meeting are cancelled as `pilot_offline` with **no** penalty, and the rider goes back to waiting. | Don't punish dead zones. Don't strand riders. |
 | Rerouting | 3 consecutive fixes > 60 m off route → reroute; offers whose pickup is no longer ahead are closed (`changed_route` or `passed`). | Real bypass geometry needs OSRM (M2). |
 | Penalties | Pilot cancel after the 30 s grace, missed pickup, rider late cancel and rider no-show each increment a counter on the user's `stats`. Reliability = (met + 4) / (accepts + 5). | Feeds ranking now and badges later. |
-| Contribution | Suggested = ₹5 × shared km, measured from the pilot's fixes during the ride. Paid / waived after the ride only (non-negotiable kept). | Matches `curr_context.md`. |
+| Contribution | ~~Suggested = ₹5 × shared km, paid / waived after the ride.~~ **Removed 2026-12-03:** no payments between riders and pilots during the build phase; a monthly rider pass paid through Hitchr is being designed. Shared km (from the pilot's fixes during the ride) is still recorded. | Riders must never stop a pilot to pay (founder decision). |
 
 **Not in M1** (by design): real road network and curated pickup points (M2), app screens (M3), detour opt-in, voice accept, ID / vehicle verification, push via FCM HTTP v1, SOS escalation beyond recording.
 
@@ -459,4 +460,4 @@ A small area (about 3.8 × 4.5 km) for a quick two-person test. An adversarial r
 3. **Launch geography:** decided: Delhi, Gurugram, Faridabad. Still needed: the specific first corridor(s) for field tests (for example a campus ↔ metro stretch).
 4. **OTP provider:** decided: Firebase Phone Auth. To check: Firebase phone-auth SMS pricing for India on the current plan; register the app's SHA-1/SHA-256 in Firebase for Android verification; use Firebase test phone numbers during development.
 5. **Pilot density cold start:** matching quality is meaningless with 1 pilot. The field tests use recruited pilots; real launch needs a pilot recruitment plan for 1–2 corridors (for example a campus ↔ metro corridor at peak hours) rather than city-wide.
-6. **Legal:** ride-sharing with contribution by private vehicles (aggregator rules under the MV Act 2019 and state aggregator guidelines), and voice interaction while driving. Needs advice before public launch, not before field tests.
+6. **Legal:** ride-sharing by private vehicles, with a future monthly rider pass paid to Hitchr (no rider-to-pilot payments), against the aggregator rules (MV Act 2019 and state aggregator guidelines); and voice interaction while driving. Needs advice before public launch, not before field tests.

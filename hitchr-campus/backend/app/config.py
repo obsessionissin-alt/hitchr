@@ -19,6 +19,7 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BACKEND_DIR / ".env")
 
 _DEV_JWT_SECRET = "dev-only-insecure-secret-change-me"
+TRAIL_RETENTION_DAYS = 180  # GPS trail retention (founder-approved 2026-12-03)
 
 
 def _bool(name: str, default: bool) -> bool:
@@ -50,6 +51,12 @@ class Settings:
     # When set, POST /api/v1/auth/otp/request must carry this access_key (public test tunnels),
     # and POST /api/v1/auth/firebase is switched off (404).
     field_access_key: Optional[str] = None
+    # Mappls (place search / reverse geocode), server-side only. Empty = off (local places only).
+    mappls_rest_key: str = field(default="", repr=False)
+    mappls_client_id: str = field(default="", repr=False)
+    mappls_client_secret: str = field(default="", repr=False)
+    # GPS fixes in location_trails are deleted this long after they were recorded (TTL index).
+    trail_retention_days: int = TRAIL_RETENTION_DAYS
 
     def __post_init__(self) -> None:
         if self.enable_field_client is None:
@@ -86,6 +93,46 @@ class Settings:
             logger.warning("Using the built-in dev JWT secret. Never use this outside local dev.")
 
 
+ROUTERS = ("corridor", "hybrid")
+DEFAULT_ROUTER_HOME = Path.home() / ".hitchr-dev" / "router"  # GraphHopper graph, OSM cut, road tiles
+
+
+@dataclass
+class RoutingSettings:
+    """Which routing provider serves the engine (app.engine.routing.get_routing_provider).
+
+    corridor - the curated networks only (UPES, Gurugram Sector 43); tests and the default
+    hybrid   - anywhere in Delhi NCR and Dehradun: GraphHopper + road tiles (scripts/setup_router.ps1)
+    """
+    provider: str = "corridor"
+    graphhopper_url: str = "http://127.0.0.1:8989"
+    router_home: Path = DEFAULT_ROUTER_HOME
+    tiles_path: Optional[Path] = None  # default: <router_home>/tiles/tiles.sqlite
+    profile: str = "car"  # GraphHopper profile when the caller names none (car | two_wheeler)
+
+    def __post_init__(self) -> None:
+        if self.tiles_path is None:
+            self.tiles_path = Path(self.router_home) / "tiles" / "tiles.sqlite"
+
+
+def load_routing_settings() -> RoutingSettings:
+    """From HITCHR_ROUTER, GRAPHHOPPER_URL, HITCHR_ROUTER_HOME, HITCHR_TILES, HITCHR_ROUTE_PROFILE.
+    Readable without create_app(): the routing provider is built lazily, also in scripts and tests."""
+    provider = os.environ.get("HITCHR_ROUTER", "corridor").strip().lower() or "corridor"
+    if provider not in ROUTERS:
+        logger.warning("HITCHR_ROUTER=%r is not one of %s; using corridor", provider, "|".join(ROUTERS))
+        provider = "corridor"
+    home = Path(os.environ.get("HITCHR_ROUTER_HOME", "").strip() or DEFAULT_ROUTER_HOME)
+    tiles = os.environ.get("HITCHR_TILES", "").strip()
+    return RoutingSettings(
+        provider=provider,
+        graphhopper_url=os.environ.get("GRAPHHOPPER_URL", "").strip() or "http://127.0.0.1:8989",
+        router_home=home,
+        tiles_path=Path(tiles) if tiles else None,
+        profile=os.environ.get("HITCHR_ROUTE_PROFILE", "").strip() or "car",
+    )
+
+
 _settings: Settings | None = None
 
 
@@ -117,6 +164,10 @@ def load_settings() -> Settings:
         cors_origins=[o.strip() for o in origins.split(",") if o.strip()],
         enable_field_client=_bool("ENABLE_FIELD_CLIENT", non_prod),
         field_access_key=os.environ.get("FIELD_ACCESS_KEY", "").strip() or None,
+        mappls_rest_key=os.environ.get("MAPPLS_REST_KEY", "").strip(),
+        mappls_client_id=os.environ.get("MAPPLS_CLIENT_ID", "").strip(),
+        mappls_client_secret=os.environ.get("MAPPLS_CLIENT_SECRET", "").strip(),
+        trail_retention_days=int(os.environ.get("TRAIL_RETENTION_DAYS", str(TRAIL_RETENTION_DAYS))),
     )
     s.validate()
     return s

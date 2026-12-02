@@ -7,3 +7,6 @@ pymongo==4.9.2
 pydantic==2.10.4
 PyJWT[crypto]==2.10.1
 requests==2.32.3
+httpx==0.28.1  # async Mappls client (app/places/mappls.py)
+# Road data build only (scripts/cut_region.py, scripts/build_tiles.py via scripts/setup_router.ps1).
+osmium==4.3.2

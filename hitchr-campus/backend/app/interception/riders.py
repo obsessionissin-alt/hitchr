@@ -5,9 +5,12 @@
     └──(ride cancelled before meeting: pilot cancelled / missed / went offline)
   ready ──(rider cancels / 30 min expiry)──▶ closed
 
-Pickup points: on corridors where students wait anywhere along the road (UPES), the pickup is
-the rider's own position snapped to the road, tagged with the direction they want to travel.
-Known places (gates, chowks, hostels) label that pickup and are offered as alternatives nearby.
+Pickup points: the default pickup is where the rider is, snapped to the road they are on, tagged
+with the direction they want to travel. Residential lanes are first-class (docs/LANES_AND_DETOURS.md):
+a rider inside a lane waits in that lane and pilots make a short detour to fetch them; the nearest
+busier road is offered only as an extra option, with an honest note. On a divided road the pickup
+moves to the carriageway going the rider's way. Known places (gates, chowks, hostels) label that
+pickup and are offered as alternatives nearby.
 """
 from __future__ import annotations
 
@@ -19,11 +22,14 @@ from fastapi import HTTPException
 
 from app.clock import now
 from app.db import db
+from app.engine import detours
 from app.engine.geo import angle_diff_deg, haversine_m
-from app.engine.matching import WaitView, evaluate
+from app.engine.matching import WaitView
 from app.engine.routing import LANE_ROAD_TYPES, generic_road_type, get_routing_provider, is_generic_road_name
 from app.events import record_event
 from app.interception import common as c
+from app.places import history as trip_log
+from app.interception.rides import ACTIVE as ACTIVE_RIDE
 from app.interception.rides import AT_POINT_M
 
 WAIT_TTL_S = 30 * 60
@@ -40,8 +46,9 @@ OPPOSITE_CARRIAGEWAY_DEG = 150  # ...but only if it's the opposite carriageway (
 WHERE_YOU_ARE_M = 30  # pickup further than this from the rider: say how far to walk
 MAX_PICKUP_NAME = 120  # PickupPoint.name max_length in the API
 DUPLICATE_OPTION_M = 80  # named options this close to an offered pickup are the same place
-QUIET_ROAD_MPS = 18 / 3.6  # residential lanes and slower: pilots rarely pass there
-QUIET_ROAD_PENALTY_S = 90
+QUIET_ROAD_MPS = detours.LANE_MAX_SPEED_MPS  # residential lanes and slower (see detours.is_lane_road)
+AT_MAIN_ROAD_M = 25  # a rider this close to a busier road is on it, not in the lane beside it
+BUSIER_ROAD_RADIUS_M = 300  # in a lane: offer the nearest busier road within this as an extra option
 UNNAMED_ROAD_POINT_M = 250  # unnamed road: label the pickup "Near <place>" up to this far away
 PLAIN_ROAD_LABELS = ("This lane", "This road")  # ...else these (residential-class lanes / other roads)
 LIVE_WALK_FRESH_S = 30  # the matcher uses the rider's live walk while their last good fix is this recent
@@ -122,18 +129,33 @@ def _heuristic_pickup(provider, cands, dest, walk_from) -> Tuple[Any, float]:
     return best[1], best[2]
 
 
+def _is_lane(snap) -> bool:
+    return detours.is_lane_road(snap.road)
+
+
+def _same_kind_of_road(cands):
+    """The rider stays on the kind of road they are on: inside a lane, that lane (and the lanes
+    meeting it); at a busier road, that road's carriageways. Nobody is moved between the two by
+    default: pilots come into the lane (a short detour), and the busier road is an extra option."""
+    if not cands:
+        return cands
+    roads = [x for x in cands if not _is_lane(x)]
+    at_road = not _is_lane(cands[0]) or (bool(roads) and roads[0].lateral <= AT_MAIN_ROAD_M)
+    return roads if at_road else [x for x in cands if _is_lane(x)]
+
+
 def best_pickup(provider, near, dest, walk_from) -> Optional[Tuple[Any, float, bool]]:
     """Where around `near` to wait, and facing which way: (snap, bearing, other_side).
 
-    Every pickup-friendly road within CARRIAGEWAY_RADIUS_M counts as "this spot". On a divided road
-    those are the two carriageways, and only one carries traffic towards the destination, so pick
-    the fastest walk + drive. At a junction (Kandoli Chowk) the arms tie and the route decides the
-    direction. Quiet lanes are penalised: pilots pass on the main road. Bearing = the route's
+    Every pickup-friendly road of the same kind (lane / busier road) within CARRIAGEWAY_RADIUS_M
+    counts as "this spot". On a divided road those are the two carriageways, and only one carries
+    traffic towards the destination, so pick the fastest walk + drive. At a junction (Kandoli Chowk,
+    or lanes meeting) the arms tie and the route decides the direction. Bearing = the route's
     initial direction. A destination off the network is routed to the network's nearest junction.
     """
     cands_fn = getattr(provider, "snap_candidates", None)
     if cands_fn is not None:
-        cands = _side_candidates(cands_fn(near, CARRIAGEWAY_RADIUS_M, for_pickup=True)) \
+        cands = _side_candidates(_same_kind_of_road(cands_fn(near, CARRIAGEWAY_RADIUS_M, for_pickup=True))) \
             or cands_fn(near, None, for_pickup=True)[:1]
     else:
         one = provider.snap(near)
@@ -149,8 +171,6 @@ def best_pickup(provider, near, dest, walk_from) -> Optional[Tuple[Any, float, b
             if route is None or route.distance_m < 20:
                 continue
             cost = provider.walk_seconds(walk_from, cand.point) + route.duration_s
-            if cand.road.speed_mps < QUIET_ROAD_MPS:
-                cost += QUIET_ROAD_PENALTY_S
             if best is None or cost < best[0]:
                 best = (cost, cand, route.polyline.bearing_at(min(5.0, route.distance_m / 2)))
         return best
@@ -177,9 +197,33 @@ def _fit_name(name: str) -> str:
     return name if len(name) <= MAX_PICKUP_NAME else name[:MAX_PICKUP_NAME - 1].rstrip() + "…"
 
 
+def _busier_road_option(provider, here, dest) -> Optional[Dict[str, Any]]:
+    """For a rider inside a lane: the nearest busier road, as an extra option with an honest note."""
+    cands_fn = getattr(provider, "snap_candidates", None)
+    if cands_fn is None:
+        return None
+    roads = [x for x in cands_fn(here, BUSIER_ROAD_RADIUS_M, for_pickup=True) if not _is_lane(x)]
+    picked = best_pickup(provider, roads[0].point, dest, walk_from=here) if roads else None
+    if picked is None:
+        return None
+    snap, bearing, _ = picked
+    walk_s = provider.walk_seconds(here, snap.point)
+    name = snap.road.name if not is_generic_road_name(snap.road.name) else "Main road"
+    metres = round(haversine_m(here, snap.point), -1)
+    return {
+        "pickup": c.point_doc(snap.point, bearing=round(bearing, 1) % 360, road_id=snap.road.id,
+                              name=_fit_name(f"{name} (walk about {metres:.0f} m)")),
+        "walk_s": round(walk_s),
+        "kind": "busier_road",
+        "other_side": False,
+        "in_lane": False,
+        "note": f"More pilots pass here, {max(1, round(walk_s / 60))} min walk",
+    }
+
+
 def plan_pickups(location: Dict, destination: Dict) -> List[Dict[str, Any]]:
-    """Pickup options: first where the rider is (snapped to the right road/carriageway), then
-    known places nearby."""
+    """Pickup options: first where the rider is (snapped to the road they are on: inside a lane,
+    the lane), then, for a rider in a lane, the nearest busier road, then known places nearby."""
     provider = get_routing_provider()
     here, dest = c.latlng(location), c.latlng(destination)
     picked = best_pickup(provider, here, dest, walk_from=here)
@@ -210,7 +254,14 @@ def plan_pickups(location: Dict, destination: Dict) -> List[Dict[str, Any]]:
         "walk_s": round(walk_s),
         "kind": "on_road",
         "other_side": other_side,
+        "in_lane": _is_lane(snap),  # pilots nearby come into the lane (a short detour for them)
     }]
+    if _is_lane(snap):
+        busier = _busier_road_option(provider, here, dest)
+        if busier and all(haversine_m(c.latlng(busier["pickup"]), c.latlng(o["pickup"])) >= DUPLICATE_OPTION_M
+                          for o in options):
+            options.append(busier)
+    first_named = len(options)
     for point, _ in (points_near(here, NAMED_OPTION_RADIUS_M) if points_near else []):
         if haversine_m(point.point, snap.point) < NEAR_NAMED_POINT_M or haversine_m(point.point, dest) < NEAR_NAMED_POINT_M:
             continue  # already where the rider is / it's the destination itself
@@ -225,24 +276,32 @@ def plan_pickups(location: Dict, destination: Dict) -> List[Dict[str, Any]]:
             "walk_s": round(provider.walk_seconds(here, psnap.point)),
             "kind": "named",
             "other_side": False,
+            "in_lane": _is_lane(psnap),
         })
-        if len(options) >= 1 + MAX_NAMED_OPTIONS:
+        if len(options) >= first_named + MAX_NAMED_OPTIONS:
             break
     return options
 
 
 async def live_supply(option: Dict[str, Any], destination: Dict, user_id: str) -> Optional[Dict[str, Any]]:
-    """Only real, current pilots count. Returns None when nobody is approaching."""
+    """Only real, current pilots count (including those who'd make a short detour into the rider's
+    lane). Returns None when nobody is approaching."""
     from app.interception.pilots import pilot_view
 
-    probe = WaitView(wait_id="plan", user_id=user_id, pickup=c.latlng(option["pickup"]),
-                     pickup_bearing=option["pickup"]["bearing"], destination=c.latlng(destination),
+    pickup, to = c.latlng(option["pickup"]), c.latlng(destination)
+    probe = WaitView(wait_id=f"plan:{pickup[0]:.5f},{pickup[1]:.5f}>{to[0]:.4f},{to[1]:.4f}", user_id=user_id,
+                     pickup=pickup, pickup_bearing=option["pickup"]["bearing"], destination=to,
                      walk_s=option["walk_s"])
     sessions = [s async for s in db[c.PILOT_SESSIONS].find({"state": "active"}, {"_id": 0})]
     users = await c.users_by_id(s["user_id"] for s in sessions)
+    provider = get_routing_provider()
+    budget = detours.Budget(detours.ROUTES_PER_REQUEST, detours.ROUTING_S_PER_REQUEST)
+    busy = {r["pilot_session_id"] async for r in db[c.RIDES].find({"state": {"$in": list(ACTIVE_RIDE)}},
+                                                                   {"_id": 0, "pilot_session_id": 1})}
     etas = []
     for s in sessions:
-        cand = evaluate(pilot_view(s, users.get(s["user_id"], {})), probe)
+        cand = detours.plan_pair(provider, pilot_view(s, users.get(s["user_id"], {})), probe, budget,
+                                 offer_now=False, detours_ok=s["id"] not in busy)
         if cand.eligible:
             etas.append(cand.eta_s)
     if not etas:
@@ -291,6 +350,7 @@ async def create_wait(user: Dict[str, Any], location: Dict, destination: Dict,
     await db[c.RIDER_WAITS].insert_one(dict(wait))
     await record_event("rider.ready", actor_id=uid, entity="rider_wait", entity_id=wait["id"],
                        data={"walk_s": walk_s, "destination": wait["destination"].get("name")})
+    await trip_log.wait_created(wait)  # trip history (app/places), never raises
     return wait
 
 
@@ -314,6 +374,7 @@ async def rider_fix(wait_id: str, user_id: str, fix: Dict[str, Any]) -> Dict[str
     await db[c.RIDER_WAITS].update_one({"id": wait_id}, {"$set": update})
     if wait["state"] == "matched" and wait.get("ride_id"):
         await rides.on_rider_fix(wait["ride_id"], pos)
+    await trip_log.rider_fix(wait, fix)  # GPS trail (app/places), never raises
     return {"walk_s": round(current_walk_s({**wait, **update})), "away_from_pickup": away, "state": wait["state"]}
 
 
@@ -331,6 +392,7 @@ async def close_wait(wait: Dict[str, Any], reason: str) -> bool:
         await intercepts.close_offer(offer, "withdrawn", reason)
     await record_event("rider.wait_closed", actor_id=wait["user_id"], entity="rider_wait", entity_id=wait["id"],
                        data={"reason": reason})
+    await trip_log.wait_closed(wait["id"])  # trip outcome (app/places), never raises
     return True
 
 

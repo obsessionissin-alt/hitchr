@@ -6,16 +6,21 @@ live or reroutes, and when a rider plans. Providers:
   CorridorRouter   - routes on a small curated road network: two-way road polylines joined at
                      named junctions (e.g. the UPES "T" at Kandoli Chowk, built from OpenStreetMap).
                      Enough for a campus corridor field test.
-  OSRM             - later: the full road network for Delhi NCR.
+  HybridRouter     - anywhere in Delhi NCR and Dehradun (app.engine.hybrid): GraphHopper for long routes,
+                     road tiles (CorridorRouters over small squares of the OSM network) for local logic.
+                     Selected with HITCHR_ROUTER=hybrid; see make_routing_provider.
 """
 from __future__ import annotations
 
 import heapq
+import logging
 import math
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Protocol, Sequence, Tuple
 
 from app.engine.geo import LatLng, Polyline, angle_diff_deg, haversine_m
+
+logger = logging.getLogger(__name__)
 
 WALK_SPEED_MPS = 1.25
 WALK_DETOUR_FACTOR = 1.3
@@ -71,7 +76,8 @@ class Route:
 
 
 class RoutingProvider(Protocol):
-    def drive(self, origin: LatLng, destination: LatLng, heading: Optional[float] = None) -> Optional[Route]: ...
+    def drive(self, origin: LatLng, destination: LatLng, heading: Optional[float] = None,
+              profile: Optional[str] = None) -> Optional[Route]: ...
 
     def walk_seconds(self, origin: LatLng, destination: LatLng) -> float: ...
 
@@ -89,6 +95,8 @@ class Road:
     oneway: bool = False  # True: drivable only from start to end (polyline order)
     pickup_ok: bool = True  # riders may wait here (False: flyovers, underpasses, slip roads, motorways)
     group: Optional[str] = None  # label used in Route.road_id (defaults to id), e.g. the street name
+    kind: Optional[str] = None  # OSM highway class when known (tile network): "residential", "primary", ...
+    layered: bool = False  # flyover deck, underpass or tunnel (tile network)
 
 
 @dataclass
@@ -212,7 +220,9 @@ class CorridorRouter:
         return min(near, key=cost)
 
     # -- routing -----------------------------------------------------------
-    def drive(self, origin: LatLng, destination: LatLng, heading: Optional[float] = None) -> Optional[Route]:
+    def drive(self, origin: LatLng, destination: LatLng, heading: Optional[float] = None,
+              profile: Optional[str] = None) -> Optional[Route]:
+        """profile (vehicle: car, bike, scooter) is for providers that tell them apart; ignored here."""
         if heading is not None:
             a = self.snap(origin, heading=heading)
             return None if a is None else self.route_from(a, destination, heading=heading)
@@ -225,7 +235,8 @@ class CorridorRouter:
         found = self._best_route(tied, destination)
         return found[1] if found else None
 
-    def route_from(self, a: RoadSnap, destination: LatLng, heading: Optional[float] = None) -> Optional[Route]:
+    def route_from(self, a: RoadSnap, destination: LatLng, heading: Optional[float] = None,
+                   profile: Optional[str] = None) -> Optional[Route]:
         """Fastest route from an exact road position (e.g. a chosen carriageway) to a destination.
         With a travel heading on a two-way road, turning round costs U_TURN_PENALTY_S."""
         found = self._best_route([a], destination, heading)
@@ -427,10 +438,27 @@ def set_routing_provider(provider: Optional[RoutingProvider]) -> None:
     _provider = provider
 
 
+def make_routing_provider() -> RoutingProvider:
+    """The provider HITCHR_ROUTER selects (app.config.load_routing_settings):
+    hybrid   - anywhere in Delhi NCR and Dehradun (app.engine.hybrid); needs the road tiles from
+               scripts/setup_router.ps1 and, for speed, GraphHopper running (scripts/router.ps1)
+    corridor - (default) the curated networks: UPES Dehradun and Gurugram Sector 43."""
+    from app.config import load_routing_settings
+    from app.engine.corridors import default_corridor_router
+
+    rs = load_routing_settings()
+    if rs.provider == "hybrid":
+        from app.engine.hybrid import build_hybrid_router
+
+        hybrid = build_hybrid_router(rs.tiles_path, rs.graphhopper_url, profile=rs.profile)
+        if hybrid is not None:
+            return hybrid
+        logger.warning("HITCHR_ROUTER=hybrid but there are no road tiles: only the curated networks "
+                       "(UPES, Gurugram Sector 43) are served. Run scripts/setup_router.ps1")
+    return default_corridor_router()
+
+
 def get_routing_provider() -> RoutingProvider:
     if _provider is None:
-        # Default: the UPES Dehradun network (first field site).
-        from app.engine.corridors import default_corridor_router
-
-        set_routing_provider(default_corridor_router())
+        set_routing_provider(make_routing_provider())
     return _provider  # type: ignore[return-value]

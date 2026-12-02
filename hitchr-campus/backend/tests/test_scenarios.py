@@ -69,10 +69,17 @@ async def test_s1_happy_path_end_to_end(sim):
 
     ended = await meet_and_ride(sim, pilot, rider, ride["id"], km_to_drive=2.5)
     assert 2.3 <= ended["shared_distance_km"] <= 2.7
-    assert ended["contribution"]["suggested"] == round(ended["shared_distance_km"] * 5)
+    assert ended["ended_by"] == "pilot" and ended["ended_at"] and ended["in_ride_at"] and ended["met_at"]
+    assert "contribution" not in ended  # no payments between riders and pilots
 
+    # Ended is final: neither phone is held by the ride any more, nothing is left to pay.
+    assert (await rider.get("/me/state")).json()["ride"] is None
+    assert (await pilot.get("/me/state")).json()["ride"] is None
     r = await rider.post(f"/rides/{ride['id']}/contribution", {"amount": 10, "method": "upi"})
-    assert r.json()["state"] == "settled" and r.json()["contribution"]["status"] == "paid"
+    assert r.status_code == 410 and r.json()["detail"]["code"] == "payments_retired"
+    assert (await rider.get(f"/rides/{ride['id']}")).json()["state"] == "ended"
+
+    # Ratings stay optional, after the ride.
     assert (await rider.post(f"/rides/{ride['id']}/rating", {"stars": 5, "tags": ["safe"]})).status_code == 200
     assert (await pilot.post(f"/rides/{ride['id']}/rating", {"stars": 4})).status_code == 200
 
@@ -84,8 +91,9 @@ async def test_s1_happy_path_end_to_end(sim):
     assert (await rider.wait())["state"] == "closed"
 
     types = [e["type"] for e in await sim.events("ride.")]
-    for expected in ("ride.confirmed", "ride.at_point", "ride.met", "ride.in_ride", "ride.ended", "ride.settled"):
+    for expected in ("ride.confirmed", "ride.at_point", "ride.met", "ride.in_ride", "ride.ended", "ride.rated"):
         assert expected in types
+    assert "ride.settled" not in types
 
 
 async def _stopped(pilot):
