@@ -58,7 +58,7 @@ POST   /api/seed-campus - Seed demo data
 ## ⚠️ Frontend Status: **NEEDS PROTOTYPE-PARITY UI/UX REBUILD**
 
 ### Current State:
-The current frontend works functionally but feels too generic/corporate. We need to rebuild the UI/UX to match the final prototype (`hitchr-final-prototype.html`) with a campus-student-first experience:
+The current frontend works functionally but feels too generic/corporate. We need to rebuild the UI/UX to match the final prototype (`prototype/hitchr-final-prototype.html`) with a campus-student-first experience:
 - Small map preview embedded above the home feed
 - Search bar to enter destination and browse route/post tabs: **Nearby / Popular / Saved**
 - Minimal, mindful bottom navigation (no clutter)

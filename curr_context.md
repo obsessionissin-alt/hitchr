@@ -80,7 +80,7 @@ This keeps Hitchr route-first (WHERE) instead of becoming a generic social app (
 ## 4) Current Prototype State (What exists right now)
 
 Primary artifact:
-- `hitchr-final-prototype.html` (single-file interactive prototype)
+- `prototype/hitchr-final-prototype.html` (single-file interactive prototype)
 
 Current flow direction:
 - Join Ride (no upfront payment)

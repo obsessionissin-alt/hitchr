@@ -1,7 +1,8 @@
-# Netlify configuration for Hitchr Prototype
+# Netlify configuration for the Hitchr design prototype (static HTML, no build step).
+# The prototype pages and their assets live in prototype/; the app itself is in hitchr-campus/.
 
 [build]
-  publish = "."
+  publish = "prototype"
 
 # Redirect root to the prototype
 [[redirects]]
@@ -23,11 +24,6 @@
     Cache-Control = "public, max-age=0, must-revalidate"
 
 [[headers]]
-  for = "*.jpeg"
+  for = "/assets/*"
   [headers.values]
-    Cache-Control = "public, max-age=31536000, immutable"
-
-[[headers]]
-  for = "*.svg"
-  [headers.values]
-    Cache-Control = "public, max-age=31536000, immutable"
+    Cache-Control = "public, max-age=86400"

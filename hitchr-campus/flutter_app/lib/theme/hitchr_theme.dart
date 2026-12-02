@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
-/// Hitchr design tokens — ported from hitchr-final-prototype.html
+/// Hitchr design tokens — ported from prototype/hitchr-final-prototype.html
 class HColors {
   // Coral palette (primary)
   static const coral50 = Color(0xFFFFF5F5);

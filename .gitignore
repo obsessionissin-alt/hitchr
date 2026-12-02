@@ -1,50 +1,83 @@
-node_modules/
-dist/
-build/
+# This repo is PUBLIC. Secrets, local data and build outputs stay out of git.
+# Large local data (MongoDB, router graphs, OSM extracts, tiles, cloudflared) lives in
+# %USERPROFILE%\.hitchr-dev, outside the repo; the patterns below catch strays.
+
+# Secrets and env files
 .env
 .env.*
 !.env.example
-*.log
-npm-debug.log*
-yarn-error.log*
-.DS_Store
-coverage/
-*.sqlite
-*.db
-.idea/
-.vscode/
-.expo/
-.web-cache/
-hitch-app/.expo/
-backend/firebase-service-account.json
-
-# Flutter / Dart (recreate with flutter pub get)
-.flutter-sdk/
-.pub-cache/
-
-# Python (recreate with pip install -r requirements.txt)
-venv/
-__pycache__/
-*.py[cod]
-*.pyo
-.Python
-*.egg-info/
-.eggs/
-
-# Large binaries / installers (do not push)
-*.AppImage
-
-# Env backup (contains secrets – do not push)
-hitchr-env-backup*.zip
-
-# Cursor context backup (chat history – do not push)
-hitchr-cursor-context.zip
+**/.env
+*.pem
+*.key
+*service-account*.json
+!*service-account*.example.json
 
 # Firebase / map client configs: keep out of this public repo
 google-services*.json
 GoogleService-Info.plist
-**/.env
 
 # Mappls SDK credential files (encrypted, but still credentials): keep out of this public repo
 *.a.conf
 *.a.olf
+
+# Env / context backups (contain secrets or chat history)
+hitchr-env-backup*.zip
+hitchr-cursor-context.zip
+
+# Local dev data (should live in ~/.hitchr-dev; ignored here in case it lands in the repo)
+.hitchr-dev/
+.mongo-test/
+*.sqlite
+*.db
+
+# Router and map data (GraphHopper graphs, OpenStreetMap extracts, tiles).
+# A small test fixture in one of these formats needs `git add -f`.
+graph-cache/
+*-gh/
+*.osm.pbf
+*.osm.bz2
+*.mbtiles
+*.pmtiles
+*.sqlite.tmp
+graphhopper-web-*.jar
+
+# Python (recreate with pip install -r requirements.txt)
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+.Python
+*.egg-info/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Flutter / Dart (recreate with flutter pub get)
+.flutter-sdk/
+.pub-cache/
+.dart_tool/
+
+# Node (hitchr-campus/frontend)
+node_modules/
+.expo/
+.web-cache/
+
+# Build outputs and logs
+build/
+dist/
+coverage/
+*.log
+npm-debug.log*
+yarn-error.log*
+
+# Large binaries / installers
+*.AppImage
+*.jar
+# ...but the Gradle wrapper jar is needed to build the Flutter Android app
+!**/gradle/wrapper/gradle-wrapper.jar
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
