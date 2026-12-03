@@ -279,6 +279,26 @@ try {
     Write-Host "  It lets its holder sign in as any phone number; share it only with the testers."
     Write-Host "  Logins last 2 days. To sign everyone out: restart with -RotateSecret."
     Write-Host "  Runbook: hitchr-campus/docs/field_tests/RUNBOOK.md"
+
+    # This window can't be selected (QuickEdit is off so a click can't freeze the API), so hand the link
+    # over another way: clipboard + a Notepad window you can copy from.
+    $pageUrl = if ($publicUrl) { "$publicUrl/field" } else { "http://127.0.0.1:$Port/field" }
+    $keyLine = if ($generatedKey) { $AccessKey } else { "(the one you passed with -AccessKey)" }
+    $linkFile = Join-Path $DevHome "field-link.txt"
+    @(
+        "Hitchr field test - started $(Get-Date -Format 'yyyy-MM-dd HH:mm')",
+        "",
+        "Link (open on BOTH phones in Chrome):",
+        $pageUrl,
+        "",
+        "Access key:",
+        $keyLine,
+        "",
+        "The link changes every time field_test.ps1 starts. Share the key only with testers."
+    ) | Set-Content -Path $linkFile -Encoding UTF8
+    try { Set-Clipboard -Value $pageUrl; Write-Host "  Link copied to the clipboard." -ForegroundColor Green } catch { }
+    try { Start-Process notepad.exe -ArgumentList "`"$linkFile`"" } catch { }
+    Write-Host "  Link and key also opened in Notepad (saved at $linkFile) - copy from there."
     if ($env:HITCHR_ROUTER -eq "hybrid") {
         $how = if (Test-Port $RouterPort) { "GraphHopper" } else { "road tiles only, slower: GraphHopper is down" }
         Write-Host "  Routing: anywhere in Delhi NCR + Dehradun ($how)"
